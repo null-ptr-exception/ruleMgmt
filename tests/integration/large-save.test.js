@@ -167,7 +167,7 @@ describe('what is still refused', () => {
     expect(r.status, r.text.slice(0, 400)).toBe(400)
     expect(r.data.problems).toHaveLength(1)
     expect(r.data.problems[0].code).toBe('yaml.cannot-read')
-    expect(r.data.problems[0].message).toMatch(/^deployments\/t\/big\/values\.yaml: AlertForge cannot tell how Helm reads this: the file is 1\.0 MiB \(\d+ bytes\), larger than 1 MiB \(1048576 bytes\), the most AlertForge reads in a values file\. Write it shorter, or raise the limit with MAX_VALUES_BYTES/)
+    expect(r.data.problems[0].message).toMatch(/^deployments\/t\/big\/values\.yaml: AlertForge cannot tell how Helm reads this: the file is 1\.0 MiB \(\d+ bytes\), larger than 1 MiB \(1048576 bytes\), the most AlertForge reads in a values file\. Write it shorter, or raise MAX_VALUES_BYTES to allow more$/)
     expect(await fs.readFile(path.join(root, 'deployments/t/big/values.yaml'), 'utf-8')).toBe(before)
   })
 })

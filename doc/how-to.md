@@ -1368,7 +1368,14 @@ JSON is answered 400 saying so. A request body may be as large as twice
 `MAX_VALUES_BYTES` at its 5 MiB maximum — room for a values file at that
 limit, sent as text or as rows; a larger body is answered 413 naming the
 limit. A values file larger than `MAX_VALUES_BYTES` is still
-refused on its own, naming that limit. A reverse proxy or ingress in front
+refused on its own, naming that limit. A save that would write a file
+AlertForge could not open again is refused before anything is written,
+naming the file, the size it would have and the limit: a `values.yaml` or
+`Chart.yaml` over `MAX_VALUES_BYTES` (a Template description of 2 MiB), or
+any other file over Helm's 5 MiB for a chart file (a rules file, the
+AlertmanagerConfig of a very long routing table, a cloned Template's
+`values.schema.json`). Nothing of that save is written, so the page keeps
+opening; `gen-rules`, `import-rules` and `gen-chart` stop the same way. A reverse proxy or ingress in front
 of AlertForge may have a smaller body limit of its own: a save it stops
 never reaches AlertForge, so raise that limit there too.
 

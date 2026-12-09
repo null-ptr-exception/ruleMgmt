@@ -98,6 +98,7 @@ import fs from 'fs/promises'
 import { constants as fsConstants } from 'fs'
 import path from 'path'
 import { randomBytes, createHash } from 'crypto'
+import { Buffer } from 'node:buffer'
 import { openRepo } from './openRepo.js'
 import { decide } from './policy.js'
 import { realPlace } from './paths.js'
@@ -107,6 +108,8 @@ import { repoRel } from './readRepoFile.js'
 import { whyNotListed } from './readRepoDir.js'
 import { ignoredByGit } from './git.js'
 import { logger } from '../lib/logger.js'
+import { maxValuesBytes, raiseHint, sizeText, HELM_FILE_BYTES, VALUES_FILE_MOST, CHART_FILE_MOST } from './limits.js'
+import { chartsDir } from './template.js'
 
 const CHANGES = new Map()
 
@@ -517,6 +520,8 @@ async function putBack(root, step) {
  *     and where it is now (a parked name, never swept)
  */
 export async function writeFiles(root, files, { places } = {}) {
+  const tooLarge = sizeRefusal(files)
+  if (tooLarge) return { ok: false, answer: tooLarge }
   const made = []
   const steps = []
   for (const f of files) {
@@ -549,6 +554,50 @@ export async function writeFiles(root, files, { places } = {}) {
       .catch(err => logger.error(`${step.rel}: what was moved aside to remove it could not be removed (${err.code || err.message}): ${path.basename(step.before.aside)}`))
   }
   return { ok: true, written: files.map(f => f.rel) }
+}
+
+/**
+ * How large the readers take the file `rel`: a values.yaml or Chart.yaml
+ * of a chart folder (a deployment, a `_common`, a Template) is read as
+ * Helm reads it (helmYaml.js), up to MAX_VALUES_BYTES; any other file
+ * (a rules file, a generated template, routing.yaml) up to Helm's own
+ * limit for a chart file (readRepoFile.js). A file of that name in a
+ * Template's rules/ or in a templates/ folder is not a chart's own.
+ */
+export function readLimitOf(rel) {
+  const base = path.posix.basename(rel)
+  const dir = path.posix.dirname(rel)
+  const charts = chartsDir()
+  const notOwn = path.posix.basename(dir) === 'templates'
+    || (charts !== null && dir.startsWith(`${charts}/`) && dir.slice(charts.length + 1).split('/')[1] === 'rules')
+  if ((base === 'values.yaml' || base === 'Chart.yaml') && !notOwn) {
+    const bytes = maxValuesBytes()
+    return { bytes, most: VALUES_FILE_MOST, todo: `Make it shorter${raiseHint(bytes)}` }
+  }
+  return { bytes: HELM_FILE_BYTES, most: CHART_FILE_MOST, todo: 'Make what goes into it shorter' }
+}
+
+/**
+ * The 400 of a write that holds a file the readers would refuse for its
+ * size, or null: written, it could not be opened again (the page that
+ * saved it shows it as unreadable, and cannot save it back). Looked at
+ * before anything is written, so nothing is.
+ *   charts/demo/Chart.yaml of 2 MiB
+ *     → 400 { error: 'charts/demo/Chart.yaml would be 2.0 MiB (2097256 bytes), larger than
+ *        1 MiB (1048576 bytes), the most AlertForge reads in a values file: nothing was saved.
+ *        Make it shorter, or raise MAX_VALUES_BYTES to allow more', file: 'charts/demo/Chart.yaml' }
+ */
+export function sizeRefusal(files) {
+  for (const f of files) {
+    if (f.text === null || f.text === undefined || f.link !== undefined) continue
+    const size = Buffer.isBuffer(f.text) ? f.text.length : Buffer.byteLength(String(f.text))
+    const limit = readLimitOf(f.rel)
+    if (size <= limit.bytes) continue
+    return { status: 400, body: {
+      error: `${f.rel} would be ${sizeText(size)}, larger than ${sizeText(limit.bytes)}, ${limit.most}: nothing was saved. ${limit.todo}`,
+      file: f.rel, tooLarge: true } }
+  }
+  return null
 }
 
 // Content moved aside that takeBack could not move back, and where it is

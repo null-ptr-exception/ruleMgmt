@@ -1363,7 +1363,14 @@ commit hook that fails — is reported as a failure, naming it, instead.
 A save or a commit that fails in a way the server did not expect is
 answered at once (500, "the cause is in its log") and lets the next one
 go at once, instead of leaving it waiting. A request whose body is not
-JSON, or is over 100 KB, is answered 400 or 413 saying so.
+JSON is answered 400 saying so. A request body may be as large as twice
+`MAX_VALUES_BYTES` and 1 MiB more — 3 MiB by default, 11 MiB with
+`MAX_VALUES_BYTES` at its 5 MiB maximum — room for a values file at that
+limit, sent as text or as rows; a larger body is answered 413 naming the
+limit. A values file larger than `MAX_VALUES_BYTES` is still
+refused on its own, naming that limit. A reverse proxy or ingress in front
+of AlertForge may have a smaller body limit of its own: a save it stops
+never reaches AlertForge, so raise that limit there too.
 
 These checks are AlertForge's commit button only: a commit made with git, or
 in the Gitea web editor, does not go through them. `check-repo` (see

@@ -23,6 +23,7 @@ import { OUTSIDE_TOKEN, GITDIR_TOKEN, isLegit } from './cases.mjs'
 import { ROUTES, PATH_SLOTS, BODY_SLOTS, CPU, NOTE, ROUTING, SHARED } from './routes.mjs'
 import { snapshot as snapshotAll, changed } from '../lib/repoState.mjs'
 import { run, oneLine } from '../lib/tools.mjs'
+import { bodyLimitBytes } from '../../../server/repo/limits.js'
 
 const WT = path.resolve(import.meta.dirname, '../../..')
 // The app's own place on this machine, as a stack trace names it (its
@@ -402,7 +403,8 @@ function wholeBody(mode, route, ws) {
     case 'text-plain': return { body: JSON.stringify(good || {}), ctype: 'text/plain' }
     case 'not-json': return { body: '{"a":', ctype: 'application/json' }
     case 'array': return json([good || {}])
-    case 'over-limit': return json({ ...(good || {}), pad: 'x'.repeat(120_000) })
+    // Over the app's limit whatever the rest: it follows MAX_VALUES_BYTES, which appEnv keeps.
+    case 'over-limit': return json({ ...(good || {}), pad: 'x'.repeat(bodyLimitBytes()) })
     case 'bad-gzip': return { ...json(good || {}), encoding: 'gzip' }
   }
 }

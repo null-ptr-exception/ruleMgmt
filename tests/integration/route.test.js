@@ -10,7 +10,8 @@ import path from 'path'
 import express from 'express'
 import { z } from 'zod'
 import { route, answerUncaught, declaredRoutes, passesOn, repoPath, repoName, FAILED } from '../../server/http/route.js'
-import { jsonBody, BODY_MAX_DEPTH } from '../../server/http/body.js'
+import { jsonBody, BODY_MAX_DEPTH, tooLargeText } from '../../server/http/body.js'
+import { bodyLimitBytes } from '../../server/repo/limits.js'
 import { holdSyncRegistryLock } from '../../server/repo/lock.js'
 import { UnreadableError } from '../../server/lib/readIfThere.js'
 import { unreadable, invalidOwn } from '../../server/repo/loaded.js'
@@ -190,10 +191,25 @@ describe('a body that cannot be taken', () => {
     expect(r.text).not.toMatch(/at |node_modules|\//)
   })
 
-  it('over the limit → 413 as JSON, no stack, no path', async () => {
-    const r = await ask('POST', '/write', { body: JSON.stringify({ pad: 'x'.repeat(120_000) }) })
+  // The limit follows MAX_VALUES_BYTES: 3 MiB when it is not set.
+  it('over the limit → 413 as JSON naming the limit, no stack, no path', async () => {
+    const pad = bodyLimitBytes() - Buffer.byteLength('{"pad":""}')
+    const at = await ask('POST', '/write', { body: JSON.stringify({ pad: 'x'.repeat(pad) }) })
+    expect(at.status).toBe(200)
+    const r = await ask('POST', '/write', { body: JSON.stringify({ pad: 'x'.repeat(pad + 1) }) })
     expect(r.status).toBe(413)
-    expect(JSON.parse(r.text)).toEqual({ error: 'The request body is over 100kb' })
+    expect(JSON.parse(r.text)).toEqual({ error: tooLargeText(bodyLimitBytes()) })
+    expect(r.text).not.toMatch(/at |node_modules|\//)
+  })
+
+  // A gzip'd body is limited by what it inflates to, not what is sent.
+  it('a gzip\'d body that inflates past the limit → 413 as JSON', async () => {
+    const { gzipSync } = await import('zlib')
+    const body = gzipSync(JSON.stringify({ pad: 'x'.repeat(bodyLimitBytes()) }))
+    expect(body.length).toBeLessThan(100_000)
+    const r = await ask('POST', '/write', { body, headers: { 'Content-Encoding': 'gzip' } })
+    expect(r.status, r.text).toBe(413)
+    expect(JSON.parse(r.text)).toEqual({ error: tooLargeText(bodyLimitBytes()) })
   })
 
   it('a body whose gzip does not decode → 400 as JSON', async () => {

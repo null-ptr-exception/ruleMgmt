@@ -24,9 +24,10 @@ import path from 'path'
 import { Buffer } from 'node:buffer'
 import { inside, placeOf, realBaseOf, openedPlace } from './paths.js'
 import { absent, ok, unreadable } from './loaded.js'
+import { HELM_FILE_BYTES, CHART_FILE_MOST } from './limits.js'
 
 /** Helm refuses a chart file larger than this (5 MiB, Helm 3.19); AlertForge reads no file larger. */
-export const MAX_FILE_BYTES = 5 * 1024 * 1024
+export const MAX_FILE_BYTES = HELM_FILE_BYTES
 const CHUNK = 64 * 1024
 
 /** A path in the repo, as the cache and the overlay key it: posix, no `.` segments, no leading `./`. */
@@ -71,7 +72,7 @@ function kindOf(st) {
   return 'it is not a regular file'
 }
 
-const tooBig = `it is larger than ${MAX_FILE_BYTES / 1024 / 1024} MiB, the most Helm reads in a chart file`
+const tooBig = `it is larger than ${MAX_FILE_BYTES / 1024 / 1024} MiB, ${CHART_FILE_MOST}`
 
 // A save puts a new file in the old one's place (write, then rename), so a
 // read may look at one file and open the next. That is not a file that cannot

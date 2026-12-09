@@ -60,7 +60,7 @@ import YAML from 'yaml'
 import { Buffer } from 'node:buffer'
 import { TextDecoder } from 'node:util'
 import { finding } from './finding.js'
-import { DEFAULT_VALUES_BYTES, VALUES_LIMIT_ENV, HELM_FILE_BYTES, maxValuesBytes, sizeText } from './limits.js'
+import { DEFAULT_VALUES_BYTES, VALUES_FILE_MOST, maxValuesBytes, raiseHint, sizeText } from './limits.js'
 
 /**
  * A values file larger than the limit (limits.js: MAX_VALUES_BYTES, 1 MiB
@@ -96,7 +96,7 @@ export function readHelmYaml(input, { file = '', maxBytes = maxValuesBytes() } =
   let text = ''
   try {
     const size = typeof input === 'string' ? Buffer.byteLength(input) : input.length
-    if (size > maxBytes) throw cannotTell(`the file is ${sizeText(size)}, larger than ${sizeText(maxBytes)}, the most AlertForge reads in a values file. Write it shorter${maxBytes < HELM_FILE_BYTES ? `, or raise the limit with ${VALUES_LIMIT_ENV} (up to ${sizeText(HELM_FILE_BYTES)}, Helm's own)` : ''}`)
+    if (size > maxBytes) throw cannotTell(`the file is ${sizeText(size)}, larger than ${sizeText(maxBytes)}, ${VALUES_FILE_MOST}. Write it shorter${raiseHint(maxBytes)}`)
     const decoded = decode(input)
     text = decoded.text
     const notes = { forms: [], duplicates: [] }

@@ -211,6 +211,49 @@ describe('at the limit (MAX_VALUES_BYTES=65536)', () => {
   }, 60_000)
 })
 
+// A folder whose Chart.yaml names no Template is no chart: the walk looks
+// into its charts/ folder like any other, and a deployment there is read
+// as any deployment is — its Chart.yaml up to MAX_VALUES_BYTES.
+describe("a deployment in the charts/ folder of a folder whose Chart.yaml names no Template (MAX_VALUES_BYTES=4096)", () => {
+  const LIMIT = 4096
+  const SRC = 'deployments/t/a'
+  // A deployment named charts, right inside that folder.
+  const TGT = 'deployments/t/parent/charts'
+  let r
+  beforeAll(async () => {
+    r = await repoWith('charts-of-plain', { MAX_VALUES_BYTES: String(LIMIT) })
+    await fs.mkdir(path.join(r.root, 'deployments/t/parent'), { recursive: true })
+    await fs.writeFile(path.join(r.root, 'deployments/t/parent/Chart.yaml'), 'apiVersion: v2\nname: parent\nversion: 0.1.0\n')
+    await r.must(r.api('POST', '/api/v2/folders/init', { folder: TGT, chart: 'demo' }))
+    await r.must(r.api('POST', `/api/v2/deployments/demo/a?folder=${encodeURIComponent(SRC)}`, { values: { cpu: [{ job: 'a' }] } }))
+    await r.must(r.api('POST', '/api/v2/sync', { source: SRC, target: TGT }))
+    // The target's Chart.yaml just under the limit, with a description of its own.
+    const tgtChart = path.join(r.root, TGT, 'Chart.yaml')
+    const now = await fs.readFile(tgtChart, 'utf-8')
+    await fs.writeFile(tgtChart, `${now}description: ${'d'.repeat(LIMIT - Buffer.byteLength(now) - 20)}\n`)
+    // The source's Template asked for with tags: a save copies them to the target.
+    const srcChart = path.join(r.root, SRC, 'Chart.yaml')
+    await fs.writeFile(srcChart, (await fs.readFile(srcChart, 'utf-8')).replace(/(\n\s+)(repository: .*)/, `$1$2$1tags: [${'t'.repeat(300)}]`))
+  }, 60_000)
+
+  it('the deployment there is in the tree, read as a deployment', async () => {
+    const d = await r.api('GET', `/api/v2/deployments/demo/charts?folder=${encodeURIComponent(TGT)}`)
+    expect(d.status, d.text.slice(0, 300)).toBe(200)
+  }, 60_000)
+
+  it("saving the source, whose Template copy would take the target's Chart.yaml over the limit, is refused naming it; nothing is written and the target still opens", async () => {
+    expect((await fs.stat(path.join(r.root, TGT, 'Chart.yaml'))).size).toBeLessThanOrEqual(LIMIT)
+    const before = await snapshot(r.root)
+    const res = await r.api('POST', `/api/v2/deployments/demo/a?folder=${encodeURIComponent(SRC)}`, { values: { cpu: [{ job: 'b' }] } })
+    expect(res.status, res.text.slice(0, 400)).toBe(400)
+    expect(res.data.file).toBe(`${TGT}/Chart.yaml`)
+    expect(res.data.error).toMatch(/larger than 4 KiB \(4096 bytes\), the most AlertForge reads in a values file: nothing was saved/)
+    expect(await snapshot(r.root)).toEqual(before)
+    const d = await r.api('GET', `/api/v2/deployments/demo/charts?folder=${encodeURIComponent(TGT)}`)
+    expect(d.status, d.text.slice(0, 300)).toBe(200)
+  }, 60_000)
+})
+
 describe('the command line tools write through the same check', () => {
   it('gen-rules on rules that make a template over 5 MiB stops naming it, and writes nothing', async () => {
     const root = path.join(tmp, 'cli')

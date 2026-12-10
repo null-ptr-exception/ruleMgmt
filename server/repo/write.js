@@ -101,7 +101,7 @@ import { randomBytes, createHash } from 'crypto'
 import { Buffer } from 'node:buffer'
 import { openRepo } from './openRepo.js'
 import { decide } from './policy.js'
-import { realPlace } from './paths.js'
+import { realPlace, LEGACY_VALUES_SUFFIX } from './paths.js'
 import { withSyncRegistryLock, holdsLock } from './lock.js'
 import { writeRefusal, placeProblem } from './writePath.js'
 import { repoRel } from './readRepoFile.js'
@@ -110,7 +110,6 @@ import { ignoredByGit } from './git.js'
 import { logger } from '../lib/logger.js'
 import { maxValuesBytes, raiseHint, sizeText, HELM_FILE_BYTES, VALUES_FILE_MOST, CHART_FILE_MOST } from './limits.js'
 import { chartsDir } from './template.js'
-import { outOfWalk, folderEntry } from './walk.js'
 
 const CHANGES = new Map()
 
@@ -524,7 +523,7 @@ async function putBack(root, step) {
  *     and where it is now (a parked name, never swept)
  */
 export async function writeFiles(root, files, { places, templates = [] } = {}) {
-  const tooLarge = await sizeRefusal(files, { root, templates })
+  const tooLarge = sizeRefusal(files, { templates })
   if (tooLarge) return { ok: false, answer: tooLarge }
   const made = []
   const steps = []
@@ -560,7 +559,7 @@ export async function writeFiles(root, files, { places, templates = [] } = {}) {
   return { ok: true, written: files.map(f => f.rel) }
 }
 
-const VALUES_NAMES = new Set(['values.yaml', 'Chart.yaml'])
+const OWN_NAMES = new Set(['values.yaml', 'Chart.yaml'])
 
 // The Template folder `dir` is in or is, or null: `<CHARTS_DIR>/<name>`,
 // or one of `templates` (a folder a command line tool was given, which may
@@ -576,79 +575,63 @@ function templateOf(dir, templates) {
 }
 
 /**
- * How large the readers take the file `rel`, in the snapshot `repo` (the
- * repo as it will be after the write: sizeRefusal), by what the loader
- * takes the file for, not by what its folders are called. A values.yaml
- * or Chart.yaml is read as Helm reads it (helmYaml.js), up to
- * MAX_VALUES_BYTES, when:
- *   - it is a Template's own (template.js reads `<dir>/Chart.yaml` and
- *     `<dir>/values.yaml`): the Templates folder's `<name>`, or one of
- *     `templates` (a folder a command line tool was given, anywhere);
- *   - or it is in a folder the walk looks into (walk.js outOfWalk, with
- *     hidden folders, as its widest walk): the walk reads every such
- *     folder's Chart.yaml (is it a deployment, a `_common` chart?), and
- *     the values.yaml of a deployment, of a `_common` chart, and beside a
- *     Chart.yaml naming no Template (folderEntry) — not beside one that
- *     cannot be read or used, nor in the repo's own folder.
+ * How large the readers take the file `rel`, by its name and whether it is
+ * in a Template's folder — not by what the folder around it is today: a
+ * deployment's Chart.yaml and values files are read as Helm reads them
+ * (helmYaml.js), up to MAX_VALUES_BYTES, by readers that never ask the
+ * walk whether the folder is one — sync for each target sync.yaml lists,
+ * a deployment's page and save for the folder they are given, Preview,
+ * a `_common`'s users and the stack above a deployment, check-deployment
+ * on any folder, the migration. So up to MAX_VALUES_BYTES:
+ *   - a Chart.yaml, a values.yaml or a legacy `<name>-values.yaml`
+ *     anywhere outside a Template's folder (hidden, node_modules, a
+ *     deployment's charts/ or templates/, a folder with no Chart.yaml, the
+ *     repo's own folder: any of them may be read as a deployment's);
+ *   - a Template's own Chart.yaml and values.yaml (template.js): the
+ *     Templates folder's `<name>`, or one of `templates` (a folder a
+ *     command line tool was given, anywhere).
  * Any other file up to Helm's own limit for a chart file (readRepoFile.js):
- * a rules file, a generated template, routing.yaml, and a file of one of
- * those names the walk never reaches — anywhere below a Template's own
- * folder in the Templates folder, in a deployment's or `_common` chart's
- * own templates/ or charts/ (the walk tells a deployment as folderEntry
- * does: a folder with a Chart.yaml naming no Template is no chart, and its
- * charts/ is walked into like any folder), below node_modules.
- *   readLimitOf(repo, 'charts/templates/Chart.yaml')         → MAX_VALUES_BYTES (a Template named templates)
- *   readLimitOf(repo, 'charts/demo/rules/values.yaml')       → 5 MiB (a rules file)
- *   readLimitOf(repo, 'deployments/t/a/charts/values.yaml')  → 5 MiB when deployments/t/a is a deployment,
- *                                                              MAX_VALUES_BYTES when its Chart.yaml names no Template
+ * a rules file, a generated template, routing.yaml, and anything else
+ * inside a Template's folder (a rules file named values.yaml, a template
+ * named Chart.yaml): only the Template's readers read there, as what it is.
+ *   readLimitOf('charts/templates/Chart.yaml')            → MAX_VALUES_BYTES (a Template named templates)
+ *   readLimitOf('charts/demo/rules/values.yaml')          → 5 MiB (a rules file)
+ *   readLimitOf('deployments/t/node_modules/b/Chart.yaml') → MAX_VALUES_BYTES (sync may read it as a target's)
+ *   readLimitOf('deployments/t/a/routing.yaml')           → 5 MiB
  */
-export async function readLimitOf(repo, rel, { templates = [] } = {}) {
-  if (await readAsValues(repo, rel, templates)) {
+export function readLimitOf(rel, { templates = [] } = {}) {
+  if (readAsValues(rel, templates)) {
     const bytes = maxValuesBytes()
     return { bytes, most: VALUES_FILE_MOST, todo: `Make it shorter${raiseHint(bytes)}` }
   }
   return { bytes: HELM_FILE_BYTES, most: CHART_FILE_MOST, todo: 'Make what goes into it shorter' }
 }
 
-// Whether a reader reads `rel` as a values file (readLimitOf).
-async function readAsValues(repo, rel, templates) {
+// Whether a reader may read `rel` as a values file (readLimitOf).
+function readAsValues(rel, templates) {
   const name = path.posix.basename(rel)
-  if (!VALUES_NAMES.has(name)) return false
+  const own = OWN_NAMES.has(name)
+  if (!own && !name.endsWith(LEGACY_VALUES_SUFFIX)) return false
   const dir = path.posix.dirname(rel)
-  if (dir === templateOf(dir, templates)) return true
-  if (await outOfWalk(repo, dir, { hidden: true })) return false
-  if (name === 'Chart.yaml') return true
-  // The values.yaml of a deployment or a `_common` chart, or beside a
-  // Chart.yaml naming no Template (whether it writes values is looked at):
-  // as folderEntry tells the folder. The repo's own folder is none of them.
-  if (dir === '.') return false
-  const e = await folderEntry(repo, dir)
-  if (e.kind === 'deployment' || e.kind === 'common') return true
-  const listed = await repo.dir(dir)
-  return e.kind === 'folder' && listed.state === 'ok' && listed.value.entries.has('Chart.yaml')
+  const t = templateOf(dir, templates)
+  return t === null || (own && dir === t)
 }
 
 /**
  * The 400 of a write that holds a file the readers would refuse for its
  * size, or null: written, it could not be opened again (the page that
  * saved it shows it as unreadable, and cannot save it back). Looked at
- * before anything is written, so nothing is. `root`: the repo, looked at
- * as it will be once `files` are written (readLimitOf); `templates`: as
- * readLimitOf.
+ * before anything is written, so nothing is. `templates`: as readLimitOf.
  *   charts/demo/Chart.yaml of 2 MiB
  *     → 400 { error: 'charts/demo/Chart.yaml would be 2.0 MiB (2097256 bytes), larger than
  *        1 MiB (1048576 bytes), the most AlertForge reads in a values file: nothing was saved.
  *        Make it shorter, or raise MAX_VALUES_BYTES to allow more', file: 'charts/demo/Chart.yaml' }
  */
-export async function sizeRefusal(files, { root, templates = [] } = {}) {
-  // The repo as it will be: a write that adds or removes a Chart.yaml's
-  // Template changes what the folders beside it are.
-  const written = files.filter(f => f.link === undefined && (f.text === null || typeof f.text === 'string' || Buffer.isBuffer(f.text)))
-  const repo = openRepo(root, { overlay: written.map(f => [f.rel, f.text]) })
-  for (const f of written) {
-    if (f.text === null) continue
+export function sizeRefusal(files, { templates = [] } = {}) {
+  for (const f of files) {
+    if (f.text === null || f.text === undefined || f.link !== undefined) continue
     const size = Buffer.isBuffer(f.text) ? f.text.length : Buffer.byteLength(String(f.text))
-    const limit = await readLimitOf(repo, f.rel, { templates })
+    const limit = readLimitOf(f.rel, { templates })
     if (size <= limit.bytes) continue
     return { status: 400, body: {
       error: `${f.rel} would be ${sizeText(size)}, larger than ${sizeText(limit.bytes)}, ${limit.most}: nothing was saved. ${limit.todo}`,

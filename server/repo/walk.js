@@ -65,7 +65,7 @@ export { COMMON_DIR }
 // templates/ (the notification routing) and charts/ (what Helm fetches, or
 // the `_common` chart's link to the Template). Further down they are
 // folders like any other, as Helm reads only these two.
-export const CHART_OWN_DIRS = new Set(['templates', 'charts'])
+const CHART_OWN_DIRS = new Set(['templates', 'charts'])
 
 const segmentsOf = rel => String(rel ?? '').split(/[\\/]/).filter(s => s && s !== '.')
 
@@ -342,18 +342,16 @@ export async function childEntries(repo, rel) {
  * (excludedFolder: by its name — a chart's own templates/ or charts/ only
  * right inside a deployment or a `_common` chart, as folderEntry tells
  * them —, the Templates folder, the shared configs' folder) or a link it
- * does not walk into. `hidden`: hidden folders are looked into, as the
- * widest walk ("who uses this Template") does. The folders are as `repo`
- * has them: a snapshot with an overlay tells the repo after a write.
+ * does not walk into. The folders are as `repo` has them.
  *   outOfWalk(repo, 'deployments/t/a/charts/x') → { at: 'deployments/t/a/charts', why: "a chart's own charts/ folder" }
  *     when deployments/t/a is a deployment; null when it is a folder with a Chart.yaml naming no Template
  */
-export async function outOfWalk(repo, rel, { hidden = false } = {}) {
+export async function outOfWalk(repo, rel) {
   const segments = segmentsOf(rel)
   let inChart = false
   for (let i = 1; i <= segments.length; i++) {
     const prefix = segments.slice(0, i).join('/')
-    const excluded = await excludedFolder(repo, prefix, { inChart, hidden })
+    const excluded = await excludedFolder(repo, prefix, { inChart })
     if (excluded) return { at: prefix, why: excluded }
     const e = await folderEntry(repo, prefix)
     if (e.link) return { at: prefix, why: 'a link, which the walk does not follow' }

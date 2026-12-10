@@ -42,4 +42,29 @@ describe('git lib', () => {
     expect(gitFailure(new Error('Command failed'), 'nothing to commit', '', ['commit']).message).toBe('nothing to commit')
     expect(gitFailure(new Error('Command failed'), '', '  ', ['commit']).message).toBe('Command failed')
   })
+
+  // History reads each field of git's output as it comes, a bounded part of it.
+  it('gitFields keeps at most `most` bytes of each NUL-ended field, across the chunks git writes', async () => {
+    const { gitFields } = await import('../../server/lib/git.js')
+    const { execFileSync } = await import('child_process')
+    // 3 MiB with a NUL in the middle: more than one chunk, two fields.
+    const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: tmpDir, input: Buffer.concat([Buffer.alloc(1536 * 1024, 'a'), Buffer.from([0]), Buffer.alloc(1536 * 1024, 'b'), Buffer.from([0]), Buffer.from('ab')]) }).toString().trim()
+    const fields = await gitFields(tmpDir, ['cat-file', 'blob', blob], 3)
+    expect(fields.map(f => [f.bytes.toString(), f.cut])).toEqual([['aaa', true], ['bbb', true], ['ab', false]])
+  })
+
+  it('gitFields fails in git\'s words when git does', async () => {
+    const { gitFields } = await import('../../server/lib/git.js')
+    await expect(gitFields(tmpDir, ['cat-file', 'blob', 'nope'], 10)).rejects.toThrow(/nope/)
+  })
+
+  it('cutText: characters, never half of one; a cut field ends in ..', async () => {
+    const { cutText } = await import('../../server/lib/git.js')
+    expect(cutText({ bytes: Buffer.from('abcde'), cut: false }, 5)).toBe('abcde')
+    expect(cutText({ bytes: Buffer.from('abcdef'), cut: false }, 5)).toBe('abc..')
+    expect(cutText({ bytes: Buffer.from('😀😀😀😀😀😀'), cut: false }, 5)).toBe('😀😀😀..')
+    // Cut inside the last emoji: that half is dropped.
+    expect(cutText({ bytes: Buffer.from('😀'.repeat(6)).subarray(0, 22), cut: true }, 5)).toBe('😀😀😀..')
+    expect(cutText({ bytes: Buffer.from([0x61, 0xe9, 0x62]), cut: false }, 5)).toBe('a\uFFFDb')
+  })
 })

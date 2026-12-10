@@ -17,6 +17,27 @@ export default function git(cwd, ...args) {
   })
 }
 
+/**
+ * git with `input` written to its standard input: for a text that may be
+ * longer than one argument may be (Linux takes at most 128 KiB in one),
+ * such as a commit message (`commit --file=-`).
+ */
+export function gitWithInput(cwd, input, ...args) {
+  return new Promise((resolve, reject) => {
+    const child = track(execFile('git', args, { cwd, timeout: 60000 }, (err, stdout, stderr) => {
+      if (err) {
+        const msg = stderr?.trim() || stdout?.trim() || err.message
+        reject(new Error(msg))
+      } else {
+        resolve(stdout)
+      }
+    }))
+    // git may exit before reading it all (a hook refusing): its answer says why.
+    child.stdin.on('error', () => {})
+    child.stdin.end(input)
+  })
+}
+
 // The variable the push token is passed to git in, and the script git asks
 // for the password: it prints that variable, and holds nothing of the token.
 const TOKEN_VAR = 'ALERTFORGE_PUSH_TOKEN'

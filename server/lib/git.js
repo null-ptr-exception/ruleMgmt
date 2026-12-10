@@ -22,7 +22,10 @@ export function gitFailure(err, stdout, stderr, args) {
     return new Error(`git ${args[0] ?? ''} gave more output than AlertForge reads (${GIT_OUTPUT_MOST / 1024 / 1024} MiB)`)
   }
   const text = String(stderr ?? '').trim() || String(stdout ?? '').trim() || String(err?.message ?? err)
-  return new Error(text.length > GIT_ERROR_MOST ? `${text.slice(0, GIT_ERROR_MOST)} … (${text.length - GIT_ERROR_MOST} more characters)` : text)
+  if (text.length <= GIT_ERROR_MOST) return new Error(text)
+  // Never between the two halves of a character outside the BMP (an emoji).
+  const kept = text.slice(0, /[\uD800-\uDBFF]/.test(text[GIT_ERROR_MOST - 1]) ? GIT_ERROR_MOST - 1 : GIT_ERROR_MOST)
+  return new Error(`${kept} … (${text.length - kept.length} more characters)`)
 }
 
 export default function git(cwd, ...args) {
@@ -63,7 +66,9 @@ export function gitFields(cwd, args, most) {
         start = nul + 1
       }
     })
-    // Only as much of it as a failure says.
+    // Only as much of it as a failure says; a character git writes in two
+    // pieces is put together again (and a U+FEFF kept).
+    child.stderr.setEncoding('utf8')
     child.stderr.on('data', chunk => { if (stderr.length <= GIT_ERROR_MOST) stderr += chunk })
     child.on('error', err => reject(gitFailure(err, '', stderr, args)))
     child.on('close', (code, signal) => {
@@ -74,16 +79,21 @@ export function gitFields(cwd, args, most) {
   })
 }
 
+// ignoreBOM: a U+FEFF at the start is a character of the text, kept (a
+// decoder drops it otherwise). One call each, so never one at a later field.
+const UTF8 = new TextDecoder('utf-8', { ignoreBOM: true })
+
 /**
  * A field of gitFields as text of at most `most` characters (code points:
  * an emoji is one, never split; a combining mark is one too): a longer one
- * is its first `most - 2` and `..`. Bytes that are not UTF-8 are U+FFFD.
+ * is its first `most - 2` and `..`. Bytes that are not UTF-8 are U+FFFD;
+ * a U+FEFF (byte order mark) at the start is kept, as git keeps it.
  * Kept bytes must be at least 4 × most + 4, so a cut field always has more
  * than `most` whole characters (a character is at most 4 bytes).
  *   cutText({ bytes: Buffer.from('abcdef'), cut: false }, 5) → 'abc..'
  */
 export function cutText({ bytes, cut }, most) {
-  const chars = Array.from(new TextDecoder().decode(bytes))
+  const chars = Array.from(UTF8.decode(bytes))
   // A cut field may end inside a character.
   if (cut) chars.pop()
   return cut || chars.length > most ? `${chars.slice(0, most - 2).join('')}..` : chars.join('')

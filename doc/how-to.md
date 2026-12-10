@@ -1202,6 +1202,8 @@ copied to it.
 
 Saving only writes files. **Git** → **Changes** shows the diff, a commit
 message box, and **Discard all changes** if you would rather start over.
+The message is committed as written, whatever its length (up to what one
+request holds); an empty or blank one is refused.
 
 A save, delete or removal that the server is killed in the middle of can
 leave what it was removing moved aside, beside where it was, as

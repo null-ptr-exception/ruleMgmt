@@ -1,8 +1,10 @@
 /**
  * repoGit(root): the one way to call git with a value that came from a request.
  * Such a value is never read by git as an option: it goes after
- * `--end-of-options`, or is the value of an option in the same argument
- * (`--message=<text>`); names git gives back are read with `-z`.
+ * `--end-of-options`, or is the value of an option in the same argument, or
+ * is written to git's standard input (a commit message: `--file=-`, so a
+ * message of any length goes, past the 128 KiB one argument may hold);
+ * names git gives back are read with `-z`.
  *
  *   const g = repoGit(root)
  *   await g.commitOf('HEAD~1')   → { ok: true, ref: 'HEAD~1' }
@@ -21,7 +23,7 @@
  */
 import fs from 'fs/promises'
 import path from 'path'
-import git from '../lib/git.js'
+import git, { gitWithInput } from '../lib/git.js'
 
 // What a diff takes as a commit: a commit id as git log names it, HEAD,
 // with ~N and ^N steps back.
@@ -77,7 +79,7 @@ export function repoGit(root) {
 
     /** A commit of what is staged, with the message as written. */
     commit(message) {
-      return git(root, 'commit', `--message=${message}`)
+      return gitWithInput(root, message, 'commit', '--file=-')
     },
   }
 }

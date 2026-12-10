@@ -197,7 +197,7 @@ const had = rel => (rel === 'values.schema.json' ? chart?.schemaText ?? null
 const at = openRepoAt(chartDir)
 const changed = entries.filter(([rel, text]) => had(rel) !== text)
 try {
-  if (changed.length) await writeToolFiles(at.root, changed.map(([rel, text]) => ({ rel: `${at.rel}/${rel.split(path.sep).join('/')}`, text })))
+  if (changed.length) await writeToolFiles(at.root, changed.map(([rel, text]) => ({ rel: `${at.rel}/${rel.split(path.sep).join('/')}`, text })), { chartDir: at.rel })
 } catch (err) {
   cannot(err.message)
 }

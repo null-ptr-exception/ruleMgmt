@@ -52,11 +52,13 @@ export async function readTemplateAt(chartDir) {
  * that cannot be written leaves the others as they were. A file whose
  * folder is reached through a link is not written. Throws an Error naming
  * the file in the repo. It takes no lock: the tool runs in its own
- * process, beside any server on the same repo, as before.
+ * process, beside any server on the same repo, as before. `chartDir`: the
+ * Template folder the tool was given (a path in the repo, anywhere in it),
+ * so that its rules/ and templates/ are sized as a Template's are.
  */
-export async function writeToolFiles(root, files) {
+export async function writeToolFiles(root, files, { chartDir } = {}) {
   const linked = await linkedFolderProblem(root, files.map(f => f.rel))
   if (linked) throw new Error(writeRefusal(linked).body.error)
-  const wrote = await writeFiles(root, files)
+  const wrote = await writeFiles(root, files, { templates: chartDir === undefined ? [] : [chartDir] })
   if (!wrote.ok) throw new Error(wrote.answer.body.error)
 }

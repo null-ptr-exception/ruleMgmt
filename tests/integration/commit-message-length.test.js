@@ -66,7 +66,7 @@ describe('the commit message', () => {
     expect(gitOut('log', '-1', '--format=%B')).toBe(`${message}\n\n`)
   }, 60_000)
 
-  it('after it, the history still opens: its subject cut by git to 500 columns, ending in ..', async () => {
+  it('after it, the history still opens: its subject cut to 500 characters, ending in ..', async () => {
     // The commit of the test above is the newest.
     const r = await api('GET', '/api/v2/git/log')
     expect(r.status, r.text.slice(0, 300)).toBe(200)
@@ -86,10 +86,102 @@ describe('the commit message', () => {
     execFileSync('git', ['commit', '-q', '--allow-empty', '--file=-'], { cwd: root, env, input: `${'中'.repeat(700000)} and the rest\n\nbody`, maxBuffer: 64 * 1024 * 1024 })
     const r = await api('GET', '/api/v2/git/log')
     expect(r.status, r.text.slice(0, 300)).toBe(200)
-    // A wide character is two columns: 249 of them and the two dots.
-    expect(r.data[0].message).toBe(`${'中'.repeat(249)}..`)
+    // Characters, whatever their width: 498 of them and the two dots.
+    expect(r.data[0].message).toBe(`${'中'.repeat(498)}..`)
     expect(r.data[0].author).toBe(`${'N'.repeat(198)}..`)
     expect(r.text.length).toBeLessThan(64 * 1024)
+  }, 60_000)
+
+  // A character of no width (a combining mark) takes no column: a cut in
+  // columns let a first line of megabytes of them through whole.
+  const MARKS = '\u0301'
+  const bounded = (text, most) => {
+    expect(Array.from(text).length).toBeLessThanOrEqual(most)
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(most * 4)
+  }
+  const plainCommit = (message, env = process.env) =>
+    execFileSync('git', ['commit', '-q', '--allow-empty', '--file=-'], { cwd: root, env, input: message, maxBuffer: 64 * 1024 * 1024 })
+
+  it('a first line of 600,000 combining marks: committed whole, and the history opens with it cut', async () => {
+    await change()
+    const message = `a${MARKS.repeat(600000)}`
+    const c = await api('POST', '/api/v2/git/commit', { message })
+    expect(c.status, c.text.slice(0, 300)).toBe(200)
+    const r = await api('GET', '/api/v2/git/log')
+    expect(r.status, r.text.slice(0, 300)).toBe(200)
+    expect(r.data[0].message).toBe(`a${MARKS.repeat(497)}..`)
+    bounded(r.data[0].message, 500)
+    expect(r.data[0].files.length).toBeGreaterThan(0)
+    expect(gitOut('log', '-1', '--format=%B')).toBe(`${message}\n\n`)
+  }, 60_000)
+
+  it('20 such commits, made with plain git, on one page: every one cut, the page small', async () => {
+    const env = { ...process.env, ...IDENTITY }
+    for (let i = 0; i < 20; i++) plainCommit(`${i}${MARKS.repeat(600000)}\n\nbody ${i}`, env)
+    const r = await api('GET', '/api/v2/git/log?limit=20')
+    expect(r.status, r.text.slice(0, 300)).toBe(200)
+    expect(r.data).toHaveLength(20)
+    r.data.forEach((c, i) => expect(c.message).toBe(`${19 - i}${MARKS.repeat(498 - String(19 - i).length)}..`))
+    expect(Buffer.byteLength(r.text)).toBeLessThan(64 * 1024)
+    expect(gitOut('log', '-1', '--format=%B')).toBe(`19${MARKS.repeat(600000)}\n\nbody 19\n\n`)
+  }, 60_000)
+
+  it('an author name of 300,000 combining marks: the history opens, the name cut', async () => {
+    const cfg = path.join(tmp, 'marks-name.gitconfig')
+    await fs.writeFile(cfg, `[user]\n\tname = b${MARKS.repeat(300000)}\n\temail = m@example.invalid\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n`)
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: cfg }
+    for (const k of Object.keys(IDENTITY)) delete env[k]
+    plainCommit('short subject', env)
+    const r = await api('GET', '/api/v2/git/log')
+    expect(r.status, r.text.slice(0, 300)).toBe(200)
+    expect(r.data[0].message).toBe('short subject')
+    expect(r.data[0].author).toBe(`b${MARKS.repeat(197)}..`)
+    bounded(r.data[0].author, 200)
+    expect(gitOut('log', '-1', '--format=%an')).toBe(`b${MARKS.repeat(300000)}\n`)
+  }, 60_000)
+
+  it('emoji, a tab and a lone surrogate come back as git keeps them; 600 emoji are cut between characters', async () => {
+    await change()
+    const message = 'tab\there 😀 and \uD800 end'
+    expect((await api('POST', '/api/v2/git/commit', { message })).status).toBe(200)
+    let r = await api('GET', '/api/v2/git/log?limit=1')
+    expect(r.status, r.text.slice(0, 300)).toBe(200)
+    // JSON's lone surrogate reaches git as U+FFFD (UTF-8 has no surrogates).
+    expect(r.data[0].message).toBe('tab\there 😀 and \uFFFD end')
+    expect(gitOut('log', '-1', '--format=%s')).toBe('tab\there 😀 and \uFFFD end\n')
+
+    await change()
+    const emoji = '😀'.repeat(600)
+    expect((await api('POST', '/api/v2/git/commit', { message: emoji })).status).toBe(200)
+    r = await api('GET', '/api/v2/git/log?limit=1')
+    expect(r.data[0].message).toBe(`${'😀'.repeat(498)}..`)
+    expect(gitOut('log', '-1', '--format=%B')).toBe(`${emoji}\n\n`)
+  }, 60_000)
+
+  // A commit object written as it is: `git commit` would take such bytes as
+  // Latin-1 and store their UTF-8.
+  const rawCommit = (body, literally = false) => {
+    const head = gitOut('rev-parse', 'HEAD').trim()
+    const object = Buffer.concat([Buffer.from(`tree ${gitOut('rev-parse', 'HEAD^{tree}').trim()}\nparent ${head}\nauthor r <r@example.invalid> 1 +0000\ncommitter r <r@example.invalid> 1 +0000\n\n`), body, Buffer.from('\n')])
+    const sha = execFileSync('git', ['hash-object', '-t', 'commit', '-w', '--stdin', ...(literally ? ['--literally'] : [])], { cwd: root, input: object, encoding: 'utf-8' }).trim()
+    gitOut('update-ref', 'HEAD', sha)
+  }
+
+  it('a subject of bytes that are not UTF-8, written with plain git, opens with them replaced', async () => {
+    // A surrogate written as UTF-8 would be (ED A0 80), a Latin-1 é (E9), and 3,000 more of it.
+    rawCommit(Buffer.concat([Buffer.from('bad '), Buffer.from([0xed, 0xa0, 0x80]), Buffer.from(' caf'), Buffer.from([0xe9]), Buffer.from(' '), Buffer.alloc(3000, 0xe9)]))
+    const r = await api('GET', '/api/v2/git/log?limit=1')
+    expect(r.status, r.text.slice(0, 300)).toBe(200)
+    expect(r.data[0].message).toBe(`bad \uFFFD\uFFFD\uFFFD caf\uFFFD ${'\uFFFD'.repeat(498 - 13)}..`)
+    bounded(r.data[0].message, 500)
+  }, 60_000)
+
+  it('a message holding a NUL (only git hash-object --literally writes one): the subject up to it, the fields still in place', async () => {
+    rawCommit(Buffer.from('before\0after'), true)
+    const r = await api('GET', '/api/v2/git/log?limit=2')
+    expect(r.status, r.text.slice(0, 300)).toBe(200)
+    expect(r.data[0]).toMatchObject({ message: 'before', author: 'r', date: '1970-01-01T00:00:01+00:00' })
+    expect(r.data[1].message).toMatch(/^bad /)
   }, 60_000)
 
   it('a subject with spaces, quotes, the text that once split the fields and 中 comes back as written', async () => {

@@ -1,4 +1,6 @@
-import { execFile } from 'child_process'
+import { Buffer } from 'buffer'
+import { execFile, spawn } from 'child_process'
+import { TextDecoder } from 'util'
 import fs from 'fs/promises'
 import os from 'os'
 import path from 'path'
@@ -30,6 +32,61 @@ export default function git(cwd, ...args) {
       else resolve(stdout)
     }))
   })
+}
+
+/**
+ * git whose output is fields each ended by a NUL (`log -z` with `%x00`
+ * between the fields), read as it comes: of each field at most `most`
+ * bytes are kept, the rest dropped (`cut: true`). The output may be of any
+ * size — a commit's message or author name of megabytes, whatever its
+ * characters — and what is kept stays `most` bytes a field. A field may be
+ * cut inside a character: the caller decodes it (see cutText).
+ *   await gitFields(root, ['log', '-z', '--format=%h%x00%s'], 8)
+ *     → [{ bytes: <'5187e52'>, cut: false }, { bytes: <'a long s'>, cut: true }, …]
+ */
+export function gitFields(cwd, args, most) {
+  return new Promise((resolve, reject) => {
+    const fields = []
+    let parts = [], kept = 0, cut = false
+    let stderr = ''
+    const child = track(spawn('git', args, { cwd, timeout: 60000 }))
+    child.stdout.on('data', chunk => {
+      for (let start = 0; ;) {
+        const nul = chunk.indexOf(0, start)
+        const end = nul === -1 ? chunk.length : nul
+        const take = Math.min(most - kept, end - start)
+        if (take < end - start) cut = true
+        if (take > 0) { parts.push(chunk.subarray(start, start + take)); kept += take }
+        if (nul === -1) break
+        fields.push({ bytes: Buffer.concat(parts), cut })
+        parts = []; kept = 0; cut = false
+        start = nul + 1
+      }
+    })
+    // Only as much of it as a failure says.
+    child.stderr.on('data', chunk => { if (stderr.length <= GIT_ERROR_MOST) stderr += chunk })
+    child.on('error', err => reject(gitFailure(err, '', stderr, args)))
+    child.on('close', (code, signal) => {
+      if (code !== 0) return reject(gitFailure(new Error(`git ${args[0] ?? ''} ended with ${code ?? signal}`), '', stderr, args))
+      if (kept || cut) fields.push({ bytes: Buffer.concat(parts), cut })
+      resolve(fields)
+    })
+  })
+}
+
+/**
+ * A field of gitFields as text of at most `most` characters (code points:
+ * an emoji is one, never split; a combining mark is one too): a longer one
+ * is its first `most - 2` and `..`. Bytes that are not UTF-8 are U+FFFD.
+ * Kept bytes must be at least 4 × most + 4, so a cut field always has more
+ * than `most` whole characters (a character is at most 4 bytes).
+ *   cutText({ bytes: Buffer.from('abcdef'), cut: false }, 5) → 'abc..'
+ */
+export function cutText({ bytes, cut }, most) {
+  const chars = Array.from(new TextDecoder().decode(bytes))
+  // A cut field may end inside a character.
+  if (cut) chars.pop()
+  return cut || chars.length > most ? `${chars.slice(0, most - 2).join('')}..` : chars.join('')
 }
 
 /**

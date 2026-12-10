@@ -237,10 +237,9 @@ export default function gitRouter() {
   }))
 
   // How much of each commit's subject and author name the history shows, in
-  // columns as git counts them (a wide character is two): its list shows
-  // one line of each.
-  const LOG_SUBJECT_MOST = 500
-  const LOG_AUTHOR_MOST = 200
+  // characters (an emoji is one, so is a combining mark): its list shows one
+  // line of each.
+  const LOG_MOST = { subject: 500, author: 200 }
 
   // git log -n with a negative number lists everything: limit is kept to a
   // page. skip pages back through history (#81): skip=20&limit=20 is
@@ -253,21 +252,11 @@ export default function gitRouter() {
       // A repository with no commits yet has no history, not a broken one.
       try { await git(cwd, 'rev-parse', '--verify', '-q', 'HEAD') } catch { return res.json([]) }
 
-      // Each field after a NUL, which no subject or name holds. The subject
-      // and the author are cut by git itself (`%<(N,trunc)`, ending in
-      // `..`), so a commit of any length — made here or with plain git —
-      // gives a page of history of a bounded size: one line of a subject of
-      // megabytes overran what git's output is read up to (1 MiB) and the
-      // page was a 500. git pads a shorter one with spaces, taken off here.
-      const format = `%H%x00%h%x00%<(${LOG_SUBJECT_MOST},trunc)%s%x00%<(${LOG_AUTHOR_MOST},trunc)%an%x00%aI`
-      const raw = await repoGit(cwd).log(format, skip, limit)
+      // Each subject and author cut as it is read (repoGit.log), so a
+      // commit of any length or characters — made here or with plain git —
+      // gives a page of history of a bounded size.
       const commits = []
-
-      for (const line of raw.split('\n')) {
-        if (!line) continue
-        const [sha, shortSha, subject, name, date] = line.split('\0')
-        const message = subject.trimEnd()
-        const author = name.trimEnd()
+      for (const { sha, shortSha, message, author, date } of await repoGit(cwd).log(skip, limit, LOG_MOST)) {
         let files = []
         try {
           // -z: the paths as they are, not quoted (see parseStatus).

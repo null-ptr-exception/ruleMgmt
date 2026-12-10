@@ -1,7 +1,7 @@
-// A long e-mail address field is refused at once, by its length, before the
-// check that takes time growing with the square of it (2 MiB in `to` held
-// the whole server for about an hour). Runs the real server.js: while one
-// request is answered, the server answers the next.
+// A long e-mail address field is refused at once, by its length (2 MiB in
+// `to` once held the whole server for about an hour), and many fields at the
+// limit are checked at once too. Runs the real server.js: while one request
+// is answered, the server answers the next.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { execFileSync } from 'child_process'
 import fs from 'fs/promises'
@@ -66,3 +66,41 @@ describe('an e-mail address field of 2 MiB', () => {
     expect(r.text).toContain('configs.m: to must be an e-mail address, such as db-team@example.com')
   }, 30_000)
 })
+
+describe('many e-mail configs at the limit', () => {
+  // Each `to` up to 10,000 characters is checked for a group with no
+  // members: that check reads it once, so 200 of them (2 MB, inside the
+  // request limit) are answered at once, and the server answers others
+  // meanwhile. The regular expression it took the place of took 177 ms for
+  // each, and seconds or hours for a short one with many groups.
+  const many = to => ({
+    labels: { team: ['a'] },
+    configs: Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`m${i}`, { type: 'email', to: to(i) }])),
+    cells: [{ match: { team: 'a' }, configs: ['m0'] }],
+  })
+
+  it.each([
+    ['10,000 digits each', () => '1'.repeat(10000), /configs\.m0: to must be an e-mail address/],
+    ['10,000 characters of groups with a broken end each', () => `${'team a : ; , '.repeat(769)}x`, /configs\.m0: to must be an e-mail address/],
+  ])('200 configs, %s: 400 in well under 2 s, and a request beside it is answered at once', async (_, to, said) => {
+    const body = { routing: many(to) }
+    expect(JSON.stringify(body).length).toBeLessThan(3 * MiB)
+    const save = api('PUT', '/api/v2/deployments/demo/a/routing?folder=deployments%2Ft%2Fa', body, 10_000)
+    // Sent while the save is being checked.
+    await new Promise(r => setTimeout(r, 50))
+    const beside = await api('GET', '/api/v2/charts', undefined, 10_000)
+    const r = await save
+    expect(r.status, r.text.slice(0, 300)).toBe(400)
+    expect(r.text).toMatch(said)
+    expect(r.ms).toBeLessThan(2000)
+    expect(beside.status).toBe(200)
+    expect(beside.ms).toBeLessThan(2000)
+  }, 60_000)
+
+  it('the same 200 configs in the shared library: 400 in well under 2 s', async () => {
+    const r = await api('PUT', '/api/v2/routing/shared', { shared: { configs: many(() => `${'team a : ; , '.repeat(769)}x`).configs } }, 10_000)
+    expect(r.status, r.text.slice(0, 300)).toBe(400)
+    expect(r.ms).toBeLessThan(2000)
+  }, 60_000)
+})
+

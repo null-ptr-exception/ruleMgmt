@@ -1,8 +1,9 @@
-// An e-mail address field is held to EMAIL_FIELD_MAX characters before any
-// pattern runs on it: the check of a group with no members takes time
-// growing with the square of the length (2 MiB took about an hour), and the
-// server answers no one meanwhile. Up to the limit, a value is judged as
-// before.
+// An e-mail address field is held to EMAIL_FIELD_MAX characters before
+// anything else is checked: the check of a group with no members was once a
+// regular expression whose time grew with the square of the length (2 MiB
+// took about an hour, the server answering no one meanwhile); it reads the
+// text once now (emptyGroupList.test.js). Up to the limit, a value is
+// judged as before.
 import { describe, it, expect } from 'vitest'
 import { performance } from 'node:perf_hooks'
 import { configSchema, sharedConfigsSchema, schemaProblems, isEmptyGroupList, EMAIL_FIELD_MAX } from '../routingSchema.js'

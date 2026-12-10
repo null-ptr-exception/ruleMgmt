@@ -308,9 +308,8 @@ const trimmed = (key, schema) => schema.refine(v => typeof v !== 'string' || !TE
 
 /**
  * The most characters an e-mail address field (`to`, `from`) may hold. A
- * list of a few hundred addresses fits; the check of an empty group below
- * takes time growing with the square of the length, so a field longer than
- * this is refused before any pattern is tried on it. Counted as JavaScript
+ * list of a few hundred addresses fits; a field longer than this is refused
+ * by its length alone, before anything else is checked. Counted as JavaScript
  * counts a string's length: a character outside the Basic Multilingual
  * Plane (an emoji) counts as two, so the time stays bounded whatever it is.
  */
@@ -324,9 +323,46 @@ const addressText = (key, error) => z.string({ error })
 // An RFC 5322 group with no members — `undisclosed-recipients:;`, a name
 // then `:` and `;` — or a list of only such groups. Alertmanager takes it,
 // and sends to nobody: accepted for `to`, with a warning (emailWarnings).
-const GROUP_NAME = '(?:"[^"]*"|[^:;,@"]*[^\\s:;,@"][^:;,@"]*)'
-const EMPTY_GROUPS_RE = new RegExp(`^\\s*${GROUP_NAME}\\s*:\\s*;(?:\\s*,\\s*${GROUP_NAME}\\s*:\\s*;)*\\s*$`)
-export const isEmptyGroupList = v => typeof v === 'string' && !tooLongAddress(v) && EMPTY_GROUPS_RE.test(v)
+//
+// Read once from left to right, each character looked at once: a name is a
+// quoted text (anything but `"` in it) or a run of characters other than
+// `: ; , @ "` with at least one that is not a space; then `:`, `;`, and
+// either the end or `,` and the next group, with spaces allowed between
+// any two. A regular expression of the same (one was used before) tries
+// again from every place a name could end, and took time growing with the
+// square of the length or worse: 177 ms for 10,000 digits.
+//   'undisclosed-recipients:;'       → true
+//   ' "a, b:" : ; , team :;'         → true
+//   'team:;x' / 'team: a@b;' / ':;'  → false
+const SPACE_RE = /\s/
+const NOT_IN_NAME = new Set([':', ';', ',', '@', '"'])
+export function isEmptyGroupList(v) {
+  if (typeof v !== 'string' || tooLongAddress(v)) return false
+  let i = 0
+  const spaces = () => { while (i < v.length && SPACE_RE.test(v[i])) i++ }
+  for (;;) {
+    spaces()
+    if (v[i] === '"') {
+      const close = v.indexOf('"', i + 1)
+      if (close < 0) return false
+      i = close + 1
+    } else {
+      let filled = false
+      while (i < v.length && !NOT_IN_NAME.has(v[i])) { if (!SPACE_RE.test(v[i])) filled = true; i++ }
+      if (!filled) return false
+    }
+    spaces()
+    if (v[i] !== ':') return false
+    i++
+    spaces()
+    if (v[i] !== ';') return false
+    i++
+    spaces()
+    if (i === v.length) return true
+    if (v[i] !== ',') return false
+    i++
+  }
+}
 
 // An address, or a template that gives one when an alert is sent (no @
 // needed then). A line break would let it add mail headers (`Bcc:`).

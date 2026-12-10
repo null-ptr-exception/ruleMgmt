@@ -375,8 +375,9 @@ test('change, rename and delete a shared config, seeing who uses it', async ({ p
   await expect(affected).toContainText(A)
   await expect(affected).toContainText(B)
   await page.locator('.ant-modal-confirm:visible').getByRole('button', { name: 'Save' }).click()
+  // Both are made again by the one save, one after the other: each is waited for.
   await expect.poll(() => urlIn(A)).toBe('http://relay.example.com:9090')
-  expect(await urlIn(B)).toBe('http://relay.example.com:9090')
+  await expect.poll(() => urlIn(B)).toBe('http://relay.example.com:9090')
 
   // Still used: not deleted, and the page says by whom.
   await page.getByRole('button', { name: 'Delete relay-webhook' }).click()

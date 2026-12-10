@@ -8,18 +8,19 @@ import fs from 'fs/promises'
 import os from 'os'
 import path from 'path'
 import { startServer } from '../helpers/startServer.js'
+import { performance } from 'node:perf_hooks'
 
 const MiB = 1024 * 1024
 const CPU = 'group: cpu\ncolumns:\n  job: {type: string, required: true}\nrules:\n  - alert: CpuHigh\n    expr: cpu{job="${job}"} > 0.9\n    labels: {severity: critical}\n'
 let tmp, root, server
 
 async function api(method, p, body, ms = 120_000) {
-  const t = Date.now()
+  const t = performance.now()
   const res = await fetch(server.base + p, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(ms) })
   const text = await res.text()
   let data = null
   try { data = JSON.parse(text) } catch { /* said by the test */ }
-  return { status: res.status, data, text, ms: Date.now() - t }
+  return { status: res.status, data, text, ms: performance.now() - t }
 }
 const must = async (p) => { const r = await p; if (r.status !== 200) throw new Error(`setup: ${r.status} ${r.text.slice(0, 400)}`); return r }
 

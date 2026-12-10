@@ -1203,7 +1203,11 @@ copied to it.
 Saving only writes files. **Git** → **Changes** shows the diff, a commit
 message box, and **Discard all changes** if you would rather start over.
 The message is committed as written, whatever its length (up to what one
-request holds); an empty or blank one is refused.
+request holds); an empty or blank one is refused. **Git** → **History**
+lists each commit by its first line, cut to 500 characters (a wide
+character such as 中 counts as two) and its author's name to 200, ending in
+`..` when cut — so a commit of any length, made here or with git, never
+stops the list from opening.
 
 A save, delete or removal that the server is killed in the middle of can
 leave what it was removing moved aside, beside where it was, as

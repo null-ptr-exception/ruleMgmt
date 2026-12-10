@@ -66,6 +66,43 @@ describe('the commit message', () => {
     expect(gitOut('log', '-1', '--format=%B')).toBe(`${message}\n\n`)
   }, 60_000)
 
+  it('after it, the history still opens: its subject cut by git to 500 columns, ending in ..', async () => {
+    // The commit of the test above is the newest.
+    const r = await api('GET', '/api/v2/git/log')
+    expect(r.status, r.text.slice(0, 300)).toBe(200)
+    expect(r.data[0].message).toBe(`${'l'.repeat(498)}..`)
+    expect(r.data[0].sha).toBe(gitOut('rev-parse', 'HEAD').trim())
+    expect(r.data[0].files.length).toBeGreaterThan(0)
+    expect(r.data[0].files.every(f => f.file.startsWith('deployments/t/d'))).toBe(true)
+    // The whole page is small: every commit's subject is bounded.
+    expect(r.text.length).toBeLessThan(64 * 1024)
+  }, 60_000)
+
+  it('a commit made with plain git, a subject of 2 MiB and an author name of 300,000 characters: the history opens, both cut', async () => {
+    const cfg = path.join(tmp, 'long-name.gitconfig')
+    await fs.writeFile(cfg, `[user]\n\tname = ${'N'.repeat(300000)}\n\temail = n@example.invalid\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n`)
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: cfg }
+    for (const k of Object.keys(IDENTITY)) delete env[k]
+    execFileSync('git', ['commit', '-q', '--allow-empty', '--file=-'], { cwd: root, env, input: `${'中'.repeat(700000)} and the rest\n\nbody`, maxBuffer: 64 * 1024 * 1024 })
+    const r = await api('GET', '/api/v2/git/log')
+    expect(r.status, r.text.slice(0, 300)).toBe(200)
+    // A wide character is two columns: 249 of them and the two dots.
+    expect(r.data[0].message).toBe(`${'中'.repeat(249)}..`)
+    expect(r.data[0].author).toBe(`${'N'.repeat(198)}..`)
+    expect(r.text.length).toBeLessThan(64 * 1024)
+  }, 60_000)
+
+  it('a subject with spaces, quotes, the text that once split the fields and 中 comes back as written', async () => {
+    await change()
+    const message = 'Raise "cpu" ---GIT-LOG-SEP--- to 0.9 for 中文 — 50%'
+    expect((await api('POST', '/api/v2/git/commit', { message })).status).toBe(200)
+    const r = await api('GET', '/api/v2/git/log?limit=1')
+    expect(r.status).toBe(200)
+    expect(r.data[0].message).toBe(message)
+    expect(r.data[0].author).toBe('AlertForge')
+    expect(r.data[0].date).toMatch(/^\d{4}-\d\d-\d\dT/)
+  }, 30_000)
+
   it('a message starting with - is a message, not an option', async () => {
     await change()
     const r = await api('POST', '/api/v2/git/commit', { message: '--allow-empty -m other' })

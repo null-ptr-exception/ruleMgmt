@@ -4,15 +4,30 @@ import os from 'os'
 import path from 'path'
 import { track } from './running.js'
 
+/** How much of git's output is read (execFile's own default), and how much of it a failure says. */
+export const GIT_OUTPUT_MOST = 1024 * 1024
+export const GIT_ERROR_MOST = 2000
+
+/**
+ * The Error of a git that failed, in git's words: what it wrote to its
+ * error output, else to its output, cut to GIT_ERROR_MOST characters — a
+ * route may answer it, and git may print megabytes (a commit's message, a
+ * hook's output). Output over GIT_OUTPUT_MOST is said as that, not shown.
+ *   gitFailure(err, '', 'fatal: bad revision', ['log']) → Error('fatal: bad revision')
+ */
+export function gitFailure(err, stdout, stderr, args) {
+  if (err?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+    return new Error(`git ${args[0] ?? ''} gave more output than AlertForge reads (${GIT_OUTPUT_MOST / 1024 / 1024} MiB)`)
+  }
+  const text = String(stderr ?? '').trim() || String(stdout ?? '').trim() || String(err?.message ?? err)
+  return new Error(text.length > GIT_ERROR_MOST ? `${text.slice(0, GIT_ERROR_MOST)} … (${text.length - GIT_ERROR_MOST} more characters)` : text)
+}
+
 export default function git(cwd, ...args) {
   return new Promise((resolve, reject) => {
-    track(execFile('git', args, { cwd, timeout: 60000 }, (err, stdout, stderr) => {
-      if (err) {
-        const msg = stderr?.trim() || stdout?.trim() || err.message
-        reject(new Error(msg))
-      } else {
-        resolve(stdout)
-      }
+    track(execFile('git', args, { cwd, timeout: 60000, maxBuffer: GIT_OUTPUT_MOST }, (err, stdout, stderr) => {
+      if (err) reject(gitFailure(err, stdout, stderr, args))
+      else resolve(stdout)
     }))
   })
 }
@@ -24,13 +39,9 @@ export default function git(cwd, ...args) {
  */
 export function gitWithInput(cwd, input, ...args) {
   return new Promise((resolve, reject) => {
-    const child = track(execFile('git', args, { cwd, timeout: 60000 }, (err, stdout, stderr) => {
-      if (err) {
-        const msg = stderr?.trim() || stdout?.trim() || err.message
-        reject(new Error(msg))
-      } else {
-        resolve(stdout)
-      }
+    const child = track(execFile('git', args, { cwd, timeout: 60000, maxBuffer: GIT_OUTPUT_MOST }, (err, stdout, stderr) => {
+      if (err) reject(gitFailure(err, stdout, stderr, args))
+      else resolve(stdout)
     }))
     // git may exit before reading it all (a hook refusing): its answer says why.
     child.stdin.on('error', () => {})
@@ -59,8 +70,10 @@ export async function pushWithToken(cwd, branch, token) {
         cwd,
         env: { ...process.env, GIT_ASKPASS: askpassFile, [TOKEN_VAR]: token },
         timeout: 60000,
+        maxBuffer: GIT_OUTPUT_MOST,
       }, (err, stdout, stderr) => {
-        if (err) reject(new Error(stderr?.trim() || err.message))
+        // Its error output only, as before.
+        if (err) reject(gitFailure(err, '', stderr, ['push']))
         else resolve(stdout)
       })
     })

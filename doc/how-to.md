@@ -1377,11 +1377,15 @@ limit, sent as text or as rows; a larger body is answered 413 naming the
 limit. A values file larger than `MAX_VALUES_BYTES` is still
 refused on its own, naming that limit. A save that would write a file
 AlertForge could not open again is refused before anything is written,
-naming the file, the size it would have and the limit: a chart's own
-`values.yaml` or `Chart.yaml` — a deployment's, a `_common`'s or a
-Template's, whatever its folder is called — over `MAX_VALUES_BYTES` (a
-Template description of 2 MiB), or any other file over Helm's 5 MiB for a
-chart file (a rules file, even one named `values.yaml`, the
+naming the file, the size it would have and the limit: a `values.yaml`
+or `Chart.yaml` AlertForge reads as a values file — a deployment's, a
+`_common`'s or a Template's, whatever its folder is called, and a
+`Chart.yaml` in any folder it looks into for deployments (a folder whose
+`Chart.yaml` names no Template is no deployment, so its `charts/` and
+`templates/` are folders like any other) — over `MAX_VALUES_BYTES` (a
+Template description of 2 MiB, or a synced target's `Chart.yaml` the
+source's Template would make larger), or any other file over Helm's 5 MiB
+for a chart file (a rules file, even one named `values.yaml`, the
 AlertmanagerConfig of a very long routing table, a cloned Template's
 `values.schema.json`). Nothing of that save is written, so the page keeps
 opening; `gen-rules`, `import-rules` and `gen-chart` stop the same way. A reverse proxy or ingress in front

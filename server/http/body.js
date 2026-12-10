@@ -10,22 +10,18 @@
  * A body nested deeper than BODY_MAX_DEPTH is a 400 too (tooDeep).
  */
 import express from 'express'
-import { bodyLimitBytes, valuesLimit, sizeText, VALUES_LIMIT_ENV, HELM_FILE_BYTES } from '../repo/limits.js'
+import { bodyLimitBytes, valuesLimit, shortSize, raiseHint } from '../repo/limits.js'
 
 /**
- * What a body over the limit is answered: the limit, and what to do. The
- * limit follows MAX_VALUES_BYTES (limits.js bodyLimitBytes), so raising
- * that one raises it too.
- *   → 'The request body is larger than 3 MiB (3145728 bytes), the most
- *      AlertForge takes in one request. Make it shorter, or raise
- *      MAX_VALUES_BYTES (up to 5 MiB (5242880 bytes), Helm's own): this
- *      limit is twice it and 1 MiB more'
+ * What a body over the limit is answered: the limit in a readable size, and
+ * what to do. The limit follows MAX_VALUES_BYTES (limits.js bodyLimitBytes),
+ * so raising that one raises it too; at Helm's maximum there is nothing to
+ * raise, and the hint is left out. Both come from `env`.
+ *   → 'The data sent is larger than 3 MiB, the most AlertForge takes in one
+ *      request. Make it smaller, or raise MAX_VALUES_BYTES to allow more'
  */
-export function tooLargeText(limit = bodyLimitBytes(), env = process.env) {
-  const raise = valuesLimit(env).bytes < HELM_FILE_BYTES
-    ? `, or raise ${VALUES_LIMIT_ENV} (up to ${sizeText(HELM_FILE_BYTES)}, Helm's own): this limit is twice it and 1 MiB more`
-    : ''
-  return `The request body is larger than ${sizeText(limit)}, the most AlertForge takes in one request. Make it shorter${raise}`
+export function tooLargeText(limit, env = process.env) {
+  return `The data sent is larger than ${shortSize(limit ?? bodyLimitBytes(env))}, the most AlertForge takes in one request. Make it smaller${raiseHint(valuesLimit(env).bytes)}`
 }
 
 /**
@@ -46,7 +42,7 @@ export function clientRefusal(err, env = process.env) {
   if (err instanceof URIError) return { status, error: 'The request\'s URL holds a %-encoding that does not decode' }
   if (err?.type === 'entity.parse.failed') return { status, error: 'The request body is not JSON' }
   // The parser's error carries the limit it was given.
-  if (err?.type === 'entity.too.large' || status === 413) return { status, error: tooLargeText(Number.isSafeInteger(err?.limit) ? err.limit : bodyLimitBytes(env), env) }
+  if (err?.type === 'entity.too.large' || status === 413) return { status, error: tooLargeText(Number.isSafeInteger(err?.limit) ? err.limit : undefined, env) }
   if (status === 415) return { status, error: 'The request body is in an encoding or a charset the server does not read' }
   return { status, error: 'The request cannot be read' }
 }
@@ -103,7 +99,8 @@ function tooDeep(req, res, next) {
   return res.status(400).json({ error: `The request body is nested too deeply: ${what} more than ${BODY_MAX_DEPTH} levels deep` })
 }
 
-/** `env`: where MAX_VALUES_BYTES is read (the process's, at start). */
-export function jsonBody({ env = process.env } = {}) {
+/** The parser, its refusals and the depth check; MAX_VALUES_BYTES is read from the process's environment, at start. */
+export function jsonBody() {
+  const env = process.env
   return [express.json({ limit: bodyLimitBytes(env) }), bodyRefused(env), tooDeep]
 }

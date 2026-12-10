@@ -245,7 +245,7 @@ async function main() {
     else if (created && check) { results.push(['MISSING', 'Chart.yaml']); failed++ }
   }
 
-  if (pending.length) await writeToolFiles(t.root, pending)
+  if (pending.length) await writeToolFiles(t.root, pending, { chartDir: t.dir })
 
   // Validate the chart's own values.yaml against the converted model — Helm does
   // the real check from the schema, this is the early warning. Read as Helm

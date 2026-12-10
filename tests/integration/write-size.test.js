@@ -110,6 +110,26 @@ describe('with the default limits', () => {
   }, 120_000)
 })
 
+describe('a Template named templates is held to the values limit for its own files', () => {
+  let r
+  beforeAll(async () => {
+    r = await repoWith('named-templates', { MAX_VALUES_BYTES: undefined })
+    await r.must(r.api('POST', '/api/v2/charts', { name: 'templates' }))
+  }, 60_000)
+
+  it('a description of 2 MiB is refused naming charts/templates/Chart.yaml; the Template still opens and is listed', async () => {
+    const before = await snapshot(r.root)
+    const res = await r.api('POST', '/api/v2/templates/templates/chart-meta', { chartMeta: { description: 'm'.repeat(2 * MiB) } })
+    expect(res.status, res.text.slice(0, 300)).toBe(400)
+    expect(res.data.file).toBe('charts/templates/Chart.yaml')
+    expect(res.data.error).toMatch(/larger than 1 MiB \(1048576 bytes\), the most AlertForge reads in a values file: nothing was saved/)
+    expect(await snapshot(r.root)).toEqual(before)
+    const t = await r.api('GET', '/api/v2/templates/templates')
+    expect(t.status, t.text.slice(0, 300)).toBe(200)
+    expect((await r.api('GET', '/api/v2/charts')).data.map(c => c.name)).toContain('templates')
+  }, 60_000)
+})
+
 describe('with MAX_VALUES_BYTES at 5 MiB (a request of up to 11 MiB)', () => {
   let r
   beforeAll(async () => { r = await repoWith('max', { MAX_VALUES_BYTES: String(5 * MiB) }) }, 60_000)
@@ -208,5 +228,27 @@ describe('the command line tools write through the same check', () => {
     expect(out.status, out.stdout + out.stderr).not.toBe(0)
     expect(out.stdout + out.stderr).toMatch(/charts\/demo\/templates\/cpu\.yaml would be 5\.\d MiB \(\d+ bytes\), larger than 5 MiB \(5242880 bytes\), the most Helm reads in a chart file: nothing was saved/)
     expect(await snapshot(root)).toEqual(before)
+  }, 60_000)
+
+  it('import-rules into a chart outside CHARTS_DIR writes a rules file of 2 MiB named values.yaml: a rules file, read up to 5 MiB', async () => {
+    const root = path.join(tmp, 'cli-outside')
+    const chart = path.join(root, 'other/demo')
+    await fs.mkdir(chart, { recursive: true })
+    execFileSync('git', ['init', '-q'], { cwd: root })
+    await fs.writeFile(path.join(chart, 'Chart.yaml'), 'apiVersion: v2\nname: demo\nversion: 0.1.0\n')
+    const rulesFile = path.join(tmp, 'values-group.yaml')
+    // One group named values: it is written as rules/values.yaml.
+    await fs.writeFile(rulesFile, `groups:\n  - name: values\n    rules:\n      - alert: Big\n        expr: up == 0\n        annotations: {description: "${'d'.repeat(2 * MiB)}"}\n`)
+    const out = spawnSync('node', [path.join(WT, 'scripts/import-rules.mjs'), rulesFile, chart], { encoding: 'utf-8', env: { ...process.env, MAX_VALUES_BYTES: '' } })
+    expect(out.status, (out.stdout + out.stderr).slice(0, 600)).toBe(0)
+    expect((await fs.stat(path.join(chart, 'rules/values.yaml'))).size).toBeGreaterThan(2 * MiB)
+    // And the chart is read back whole: gen-rules finds nothing to change.
+    const again = spawnSync('node', [path.join(WT, 'scripts/gen-rules.mjs'), chart, '--check'], { encoding: 'utf-8', env: { ...process.env, MAX_VALUES_BYTES: '' } })
+    expect(again.status, (again.stdout + again.stderr).slice(0, 600)).toBe(0)
+    // Its own Chart.yaml is still held to the values limit.
+    const big = spawnSync('node', ['--input-type=module', '-e', `
+      const { writeToolFiles } = await import(${JSON.stringify(path.join(WT, 'server/lib/chartFiles.js'))})
+      await writeToolFiles(${JSON.stringify(root)}, [{ rel: 'other/demo/Chart.yaml', text: 'x'.repeat(2 * 1024 * 1024) }], { chartDir: 'other/demo' }).then(() => console.log('written'), e => console.log(e.message))`], { encoding: 'utf-8', env: { ...process.env, MAX_VALUES_BYTES: '' } })
+    expect(big.stdout).toMatch(/^other\/demo\/Chart\.yaml would be 2 MiB \(2097152 bytes\), larger than 1 MiB \(1048576 bytes\), the most AlertForge reads in a values file/)
   }, 60_000)
 })

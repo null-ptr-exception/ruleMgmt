@@ -136,7 +136,7 @@ async function main() {
     for (const r of t.drift.repeats ?? []) { results.push(['REPEATS', r.file, `${repeatsText(r)} — ${REPEATS_FIX}`]); failed++ }
   }
 
-  if (pending.length) await writeToolFiles(t.root, pending)
+  if (pending.length) await writeToolFiles(t.root, pending, { chartDir: t.dir })
 
   const width = Math.max(...results.map(r => r[1].length), 0)
   for (const [status, group, note] of results) {

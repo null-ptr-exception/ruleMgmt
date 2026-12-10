@@ -65,7 +65,7 @@ export { COMMON_DIR }
 // templates/ (the notification routing) and charts/ (what Helm fetches, or
 // the `_common` chart's link to the Template). Further down they are
 // folders like any other, as Helm reads only these two.
-const CHART_OWN_DIRS = new Set(['templates', 'charts'])
+export const CHART_OWN_DIRS = new Set(['templates', 'charts'])
 
 const segmentsOf = rel => String(rel ?? '').split(/[\\/]/).filter(s => s && s !== '.')
 

@@ -67,4 +67,38 @@ describe('git lib', () => {
     expect(cutText({ bytes: Buffer.from('😀'.repeat(6)).subarray(0, 22), cut: true }, 5)).toBe('😀😀😀..')
     expect(cutText({ bytes: Buffer.from([0x61, 0xe9, 0x62]), cut: false }, 5)).toBe('a\uFFFDb')
   })
+
+  // A decoder drops a byte order mark at the start unless told not to: the
+  // history showed `\uFEFFabc` as `abc`.
+  it('cutText keeps a byte order mark at the start, cut or not', async () => {
+    const { cutText } = await import('../../server/lib/git.js')
+    expect(cutText({ bytes: Buffer.from('\uFEFFabc'), cut: false }, 5)).toBe('\uFEFFabc')
+    expect(cutText({ bytes: Buffer.from('\uFEFF\uFEFFabcdef'), cut: false }, 5)).toBe('\uFEFF\uFEFFa..')
+    expect(cutText({ bytes: Buffer.from('\uFEFFabcdefgh'), cut: true }, 5)).toBe('\uFEFFab..')
+  })
+
+  it("git's words are never cut between the two halves of an emoji", async () => {
+    const { gitFailure, GIT_ERROR_MOST } = await import('../../server/lib/git.js')
+    // The 2,000th UTF-16 unit is the first half of the emoji.
+    const text = `${'e'.repeat(GIT_ERROR_MOST - 1)}\uD83D\uDE00 and more`
+    const said = gitFailure(new Error('Command failed'), '', text, ['commit']).message
+    expect(said).toBe(`${'e'.repeat(GIT_ERROR_MOST - 1)} \u2026 (11 more characters)`)
+    expect(said.isWellFormed()).toBe(true)
+  })
+
+  // git writes its error output in pieces: a character may be split between two.
+  it("gitFields says git's error output whole when a character is split between two pieces of it", async () => {
+    const { gitFields } = await import('../../server/lib/git.js')
+    const bin = await fs.mkdtemp(path.join(os.tmpdir(), 'git-lib-fake-'))
+    // A stand-in git: `\u20AC` (E2 82 AC) written as E2, a pause, then 82 AC.
+    await fs.writeFile(path.join(bin, 'git'), "#!/bin/sh\nprintf 'fatal: \\342' >&2\nsleep 0.3\nprintf '\\202\\254 \\357\\273\\277end' >&2\nexit 1\n", { mode: 0o755 })
+    const before = process.env.PATH
+    process.env.PATH = `${bin}${path.delimiter}${before}`
+    try {
+      await expect(gitFields(tmpDir, ['log'], 10)).rejects.toThrow(/^fatal: \u20AC \uFEFFend$/)
+    } finally {
+      process.env.PATH = before
+      await fs.rm(bin, { recursive: true, force: true })
+    }
+  })
 })

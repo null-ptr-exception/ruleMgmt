@@ -158,6 +158,27 @@ describe('the commit message', () => {
     expect(gitOut('log', '-1', '--format=%B')).toBe(`${emoji}\n\n`)
   }, 60_000)
 
+  // A byte order mark (U+FEFF) is a character like any other to git: a
+  // decoder left to itself drops it at the start of a text.
+  it('a subject and an author name starting with a byte order mark come back with it', async () => {
+    await change()
+    const message = '﻿abc'
+    expect((await api('POST', '/api/v2/git/commit', { message })).status).toBe(200)
+    expect(gitOut('log', '-1', '--format=%s')).toBe('﻿abc\n')
+    let r = await api('GET', '/api/v2/git/log?limit=1')
+    expect(r.status, r.text.slice(0, 300)).toBe(200)
+    expect(r.data[0].message).toBe('﻿abc')
+
+    const cfg = path.join(tmp, 'bom-name.gitconfig')
+    await fs.writeFile(cfg, '[user]\n\tname = ﻿bom name\n\temail = bom@example.invalid\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n')
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: cfg }
+    for (const k of Object.keys(IDENTITY)) delete env[k]
+    plainCommit('﻿﻿two marks', env)
+    expect(gitOut('log', '-1', '--format=%an')).toBe('﻿bom name\n')
+    r = await api('GET', '/api/v2/git/log?limit=1')
+    expect(r.data[0]).toMatchObject({ message: '﻿﻿two marks', author: '﻿bom name' })
+  }, 60_000)
+
   // A commit object written as it is: `git commit` would take such bytes as
   // Latin-1 and store their UTF-8.
   const rawCommit = (body, literally = false) => {

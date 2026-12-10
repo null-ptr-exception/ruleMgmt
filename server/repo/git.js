@@ -77,9 +77,9 @@ export function repoGit(root) {
       return git(root, 'log', `--format=${format}`, `--skip=${skip}`, '-n', String(limit))
     },
 
-    /** A commit of what is staged, with the message as written. */
+    /** A commit of what is staged, with the message as written; quiet: git would print its first line back. */
     commit(message) {
-      return gitWithInput(root, message, 'commit', '--file=-')
+      return gitWithInput(root, message, 'commit', '--quiet', '--file=-')
     },
   }
 }

@@ -57,6 +57,15 @@ describe('the commit message', () => {
     expect(gitOut('status', '--porcelain')).toBe('')
   }, 60_000)
 
+  it('a first line of 1.5 MiB is committed too: git is not asked to print it back', async () => {
+    await change()
+    const message = 'l'.repeat(1.5 * 1024 * 1024)
+    const r = await api('POST', '/api/v2/git/commit', { message })
+    expect(r.status, r.text.slice(0, 300)).toBe(200)
+    expect(r.data.sha).toBe(gitOut('rev-parse', '--short', 'HEAD').trim())
+    expect(gitOut('log', '-1', '--format=%B')).toBe(`${message}\n\n`)
+  }, 60_000)
+
   it('a message starting with - is a message, not an option', async () => {
     await change()
     const r = await api('POST', '/api/v2/git/commit', { message: '--allow-empty -m other' })

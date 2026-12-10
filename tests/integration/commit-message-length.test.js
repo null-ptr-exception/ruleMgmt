@@ -180,7 +180,9 @@ describe('the commit message', () => {
     rawCommit(Buffer.from('before\0after'), true)
     const r = await api('GET', '/api/v2/git/log?limit=2')
     expect(r.status, r.text.slice(0, 300)).toBe(200)
-    expect(r.data[0]).toMatchObject({ message: 'before', author: 'r', date: '1970-01-01T00:00:01+00:00' })
+    expect(r.data[0]).toMatchObject({ message: 'before', author: 'r' })
+    // The same instant whichever way git writes UTC: `+00:00`, or `Z` in a newer git.
+    expect(new Date(r.data[0].date).getTime()).toBe(1000)
     expect(r.data[1].message).toMatch(/^bad /)
   }, 60_000)
 

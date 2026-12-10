@@ -10,7 +10,7 @@ import fs from 'fs/promises'
 import os from 'os'
 import path from 'path'
 import { startServer } from '../helpers/startServer.js'
-import { bodyLimitBytes, sizeText } from '../../server/repo/limits.js'
+import { bodyLimitBytes, shortSize } from '../../server/repo/limits.js'
 
 const HAS_HELM = (() => { try { execFileSync(process.env.HELM_BIN || 'helm', ['version'], { stdio: 'ignore' }); return true } catch { return false } })()
 if (!HAS_HELM) console.log('large-save: helm not found, the saves are run but not rendered')
@@ -70,7 +70,7 @@ afterAll(async () => {
   if (tmp) await fs.rm(tmp, { recursive: true, force: true })
 })
 
-describe('a save larger than 100 KB', () => {
+describe('a large save', () => {
   it('a deployment of 1,750 rows of 8 columns (about 300 KB of JSON) is saved, written and rendered by Helm', async () => {
     const values = { cpu: Array.from({ length: 1750 }, (_, i) => row(i)) }
     const body = JSON.stringify({ values })
@@ -152,7 +152,7 @@ describe('what is still refused', () => {
     const r = await api('POST', dep('deployments/t/big'), undefined, { raw: JSON.stringify({ values: 'x'.repeat(limit) }) })
     expect(r.status).toBe(413)
     expect(r.type).toMatch(/^application\/json/)
-    expect(r.data.error).toBe(`The request body is larger than ${sizeText(limit)}, the most AlertForge takes in one request. Make it shorter, or raise MAX_VALUES_BYTES (up to 5 MiB (5242880 bytes), Helm's own): this limit is twice it and 1 MiB more`)
+    expect(r.data.error).toBe('The data sent is larger than 3 MiB, the most AlertForge takes in one request. Make it smaller, or raise MAX_VALUES_BYTES to allow more')
     expect(r.text).not.toContain(tmp)
   })
 
@@ -181,16 +181,21 @@ describe('the body limit follows MAX_VALUES_BYTES', () => {
   ])('%s', async (_, setting, limit, raise) => {
     const s = await start({ MAX_VALUES_BYTES: setting })
     try {
+      const file = path.join(root, 'deployments/t/big/values.yaml')
       const ask = (bytes) => fetch(`${s.base}${dep('deployments/t/big')}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ values: { cpu: [] }, pad: 'x'.repeat(bytes) }), signal: AbortSignal.timeout(60_000) })
-      // The wrapper is 33 bytes: a body exactly at the limit is taken (refused by its own field), one byte more is a 413.
+      // What the body holds beside the padding (30 bytes): a body of exactly
+      // the limit is taken and saved (the route reads values, not the
+      // padding); one byte more is a 413 and changes nothing.
       const wrapper = Buffer.byteLength(JSON.stringify({ values: { cpu: [] }, pad: '' }))
       const at = await ask(limit - wrapper)
-      expect(at.status).not.toBe(413)
+      expect(at.status).toBe(200)
+      expect(await at.json()).toEqual({ ok: true, version: expect.stringMatching(/^[0-9a-f]{20}$/) })
+      expect(await fs.readFile(file, 'utf-8')).toBe('demo:\n  cpu: []\n')
       const over = await ask(limit - wrapper + 1)
       expect(over.status).toBe(413)
       const { error } = await over.json()
-      expect(error).toContain(`larger than ${sizeText(limit)}`)
-      expect(error.includes('raise MAX_VALUES_BYTES')).toBe(raise)
+      expect(error).toBe(`The data sent is larger than ${shortSize(limit)}, the most AlertForge takes in one request. Make it smaller${raise ? ', or raise MAX_VALUES_BYTES to allow more' : ''}`)
+      expect(await fs.readFile(file, 'utf-8')).toBe('demo:\n  cpu: []\n')
     } finally {
       await s.stop()
     }

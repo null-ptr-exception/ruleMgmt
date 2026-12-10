@@ -404,7 +404,7 @@ function wholeBody(mode, route, ws) {
     case 'not-json': return { body: '{"a":', ctype: 'application/json' }
     case 'array': return json([good || {}])
     // Over the app's limit whatever the rest: its limit follows MAX_VALUES_BYTES as the app is started with it.
-    case 'over-limit': return json({ ...(good || {}), pad: 'x'.repeat(bodyLimitBytes(appEnv(ws))) })
+    case 'over-limit': return json({ ...(good || {}), pad: 'x'.repeat(bodyLimitBytes(appEnv(''))) })
     case 'bad-gzip': return { ...json(good || {}), encoding: 'gzip' }
   }
 }

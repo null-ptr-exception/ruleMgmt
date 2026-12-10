@@ -104,11 +104,13 @@
                   },
                   "to": {
                     "type": "string",
-                    "pattern": "\\S"
+                    "pattern": "\\S",
+                    "maxLength": 10000
                   },
                   "from": {
                     "type": "string",
-                    "pattern": "\\S"
+                    "pattern": "\\S",
+                    "maxLength": 10000
                   },
                   "smarthost": {
                     "type": "string",

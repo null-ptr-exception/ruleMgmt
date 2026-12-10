@@ -1343,6 +1343,7 @@ commit, and by `check-deployment` (`warning:` under `Routing: passed`).
 | Refused | Why |
 |---|---|
 | `from`, `smarthost`, `authUsername`, `authIdentity` or `text` that is not text (said apart: a number, `true`, a date is to be quoted), or is empty; `html` that is not text; `requireTLS` or `sendResolved` that is not `true` / `false` | The AlertmanagerConfig needs them non-empty, of that type |
+| `to` or `from` longer than 10,000 characters (as JavaScript counts them: an emoji is two), said with its length and nothing else about it | A list of a few hundred addresses fits. The check for a group with no members takes time growing with the square of the length: a field of megabytes held the server for minutes, answering no one |
 | `to`, `from`, `smarthost`, `authUsername`, `authIdentity` with spaces before or after it | The Routing page trims them: opening the config there and saving would change the value without a word |
 | A `from` with no address in it, or with a line break — the same check as `to` (a template needs no `@`) | A line break would add mail headers |
 | A header named `Authorization` or `Proxy-Authorization` (any case), or a header other than `Subject` with a word that looks like a token (20 characters or more, letters and digits, no `.`; a hyphenated word is judged part by part) | A credential does not belong in `routing.yaml`, which is in git, and a mail header cannot be read from a Secret. The subject is not judged: long names with digits are common there |

@@ -306,12 +306,27 @@ const trimmed = (key, schema) => schema.refine(v => typeof v !== 'string' || !TE
   error: `${key} must have no spaces around it`,
 })
 
+/**
+ * The most characters an e-mail address field (`to`, `from`) may hold. A
+ * list of a few hundred addresses fits; the check of an empty group below
+ * takes time growing with the square of the length, so a field longer than
+ * this is refused before any pattern is tried on it. Counted as JavaScript
+ * counts a string's length: a character outside the Basic Multilingual
+ * Plane (an emoji) counts as two, so the time stays bounded whatever it is.
+ */
+export const EMAIL_FIELD_MAX = 10000
+const tooLongAddress = v => typeof v === 'string' && v.length > EMAIL_FIELD_MAX
+// A string first held to EMAIL_FIELD_MAX: past it, nothing else is checked.
+const addressText = (key, error) => z.string({ error })
+  .refine(v => !tooLongAddress(v), { error: iss => `${key} is ${iss.input.length} characters long — at most ${EMAIL_FIELD_MAX}`, abort: true })
+  .meta({ maxLength: EMAIL_FIELD_MAX })
+
 // An RFC 5322 group with no members — `undisclosed-recipients:;`, a name
 // then `:` and `;` — or a list of only such groups. Alertmanager takes it,
 // and sends to nobody: accepted for `to`, with a warning (emailWarnings).
 const GROUP_NAME = '(?:"[^"]*"|[^:;,@"]*[^\\s:;,@"][^:;,@"]*)'
 const EMPTY_GROUPS_RE = new RegExp(`^\\s*${GROUP_NAME}\\s*:\\s*;(?:\\s*,\\s*${GROUP_NAME}\\s*:\\s*;)*\\s*$`)
-export const isEmptyGroupList = v => typeof v === 'string' && EMPTY_GROUPS_RE.test(v)
+export const isEmptyGroupList = v => typeof v === 'string' && !tooLongAddress(v) && EMPTY_GROUPS_RE.test(v)
 
 // An address, or a template that gives one when an alert is sent (no @
 // needed then). A line break would let it add mail headers (`Bcc:`).
@@ -322,9 +337,9 @@ const address = (key, schema, { emptyGroup = false } = {}) => templated(key, tri
 
 const email = strictMap({
   type: z.literal('email'),
-  to: address('to', text('to is required'), { emptyGroup: true }),
+  to: address('to', addressText('to', 'to is required').regex(TEXT_RE, { error: 'to is required' }), { emptyGroup: true }),
   // Each of these, left out, is the platform's own setting (#159).
-  from: address('from', filled('from')).optional(),
+  from: address('from', addressText('from', 'from must be text — quote it if YAML reads it as a number, true or false, or a date').regex(TEXT_RE, { error: 'from must not be empty' })).optional(),
   smarthost: trimmed('smarthost', filled('smarthost')).superRefine((v, ctx) => {
     const why = TEXT_RE.test(v) && v === v.trim() && smarthostProblem(v)
     if (why) ctx.addIssue({ code: 'custom', message: why })

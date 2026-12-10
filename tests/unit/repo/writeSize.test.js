@@ -1,155 +1,95 @@
 // Which limit the writer holds a file to before writing it: the one the
-// readers would refuse it by (a values.yaml or Chart.yaml the loader reads
-// as one: MAX_VALUES_BYTES; every other file: Helm's 5 MiB), and the
-// refusal it answers. A file is told by what the loader takes it for — a
-// Template's own, or one in a folder the walk looks into — not by what its
-// folders are called.
-import { describe, it, expect, afterEach, beforeEach } from 'vitest'
+// readers would refuse it by (a Chart.yaml or values file any reader may
+// read as a deployment's or a Template's own: MAX_VALUES_BYTES; every other
+// file: Helm's 5 MiB), and the refusal it answers. A file is told by its
+// name and whether it is in a Template's folder, not by what the folder
+// around it is today: sync, a deployment's page and check-deployment read
+// a folder as a deployment without asking the walk.
+import { describe, it, expect, afterEach } from 'vitest'
 import { Buffer } from 'node:buffer'
-import fs from 'fs/promises'
-import os from 'os'
-import path from 'path'
 import { sizeRefusal, readLimitOf } from '../../../server/repo/write.js'
-import { openRepo } from '../../../server/repo/openRepo.js'
 import { HELM_FILE_BYTES, raiseHint, shortSize } from '../../../server/repo/limits.js'
 
 const saved = { ...process.env }
-let root
-beforeEach(async () => { root = await fs.mkdtemp(path.join(os.tmpdir(), 'write-size-')) })
-afterEach(async () => {
-  process.env = { ...saved }
-  await fs.rm(root, { recursive: true, force: true })
-})
+afterEach(() => { process.env = { ...saved } })
 
-const DEPLOYMENT_CHART = 'apiVersion: v2\nname: a\nversion: 0.1.0\ndependencies:\n  - name: demo\n    version: 0.1.0\n    repository: file://../../../charts/demo\n'
-const PLAIN_CHART = 'apiVersion: v2\nname: parent\nversion: 0.1.0\n'
-async function put(files) {
-  for (const [rel, text] of Object.entries(files)) {
-    await fs.mkdir(path.dirname(path.join(root, rel)), { recursive: true })
-    await fs.writeFile(path.join(root, rel), text)
-  }
-}
-const limitOf = (rel, opts) => readLimitOf(openRepo(root), rel, opts).then(l => l.bytes)
+const limitOf = (rel, opts) => readLimitOf(rel, opts).bytes
 
 describe('readLimitOf', () => {
-  it("a chart folder's values.yaml and Chart.yaml: MAX_VALUES_BYTES", async () => {
+  it("a Chart.yaml, values.yaml or <name>-values.yaml outside a Template's folder, wherever it is: MAX_VALUES_BYTES", () => {
     process.env.MAX_VALUES_BYTES = '4096'
-    await put({ 'deployments/t/a/Chart.yaml': DEPLOYMENT_CHART, 'deployments/t/a/values.yaml': 'demo: {}\n', 'deployments/t/_common/demo/Chart.yaml': PLAIN_CHART })
-    for (const rel of ['deployments/t/a/values.yaml', 'deployments/t/a/Chart.yaml', 'charts/demo/Chart.yaml', 'charts/demo/values.yaml', 'deployments/t/_common/demo/values.yaml']) {
-      expect(await limitOf(rel), rel).toBe(4096)
+    for (const rel of ['deployments/t/a/values.yaml', 'deployments/t/a/Chart.yaml', 'deployments/t/_common/demo/values.yaml', 'deployments/demo/prod-values.yaml',
+      'deployments/t/a/old-values.yaml', 'values.yaml', 'Chart.yaml', 'deployments/t/values.yaml',
+      // Folders the walk does not look into: sync, a deployment's page and check-deployment still read them as a deployment's.
+      'deployments/t/node_modules/b/Chart.yaml', 'node_modules/x/values.yaml', '.hidden/d/Chart.yaml', 'deployments/t/a/charts/y/Chart.yaml',
+      'deployments/t/a/templates/values.yaml', 'deployments/t/a/charts/values.yaml', '_shared/values.yaml', 'charts/values.yaml', 'charts/Chart.yaml']) {
+      expect(limitOf(rel), rel).toBe(4096)
     }
   })
 
-  it("any other file, and one of those names below a Template's own folder or in a deployment's templates/ or charts/: Helm's 5 MiB", async () => {
+  it("a Template's own Chart.yaml and values.yaml: MAX_VALUES_BYTES, whatever the Template is called", () => {
     process.env.MAX_VALUES_BYTES = '4096'
-    await put({ 'deployments/t/a/Chart.yaml': DEPLOYMENT_CHART, 'deployments/t/a/values.yaml': 'demo: {}\n' })
+    for (const rel of ['charts/demo/Chart.yaml', 'charts/demo/values.yaml', 'charts/templates/Chart.yaml', 'charts/templates/values.yaml', 'charts/rules/values.yaml', 'charts/charts/Chart.yaml']) {
+      expect(limitOf(rel), rel).toBe(4096)
+    }
+  })
+
+  it("anything else in a Template's folder, and any other file anywhere: Helm's 5 MiB", () => {
+    process.env.MAX_VALUES_BYTES = '4096'
     for (const rel of ['charts/demo/rules/values.yaml', 'charts/demo/templates/Chart.yaml', 'charts/demo/templates/sub/values.yaml', 'charts/demo/charts/x/values.yaml',
-      'deployments/t/a/templates/values.yaml', 'deployments/t/a/charts/values.yaml', 'deployments/t/a/charts/x/Chart.yaml', 'charts/demo/rules/cpu.yaml', 'deployments/t/a/routing.yaml', 'charts/demo/values.schema.json',
-      'node_modules/x/Chart.yaml']) {
-      expect(await limitOf(rel), rel).toBe(HELM_FILE_BYTES)
+      'charts/demo/templates/x-values.yaml', 'charts/templates/rules/values.yaml', 'charts/templates/templates/values.yaml', 'charts/demo/rules/cpu.yaml',
+      'deployments/t/a/routing.yaml', 'charts/demo/values.schema.json', 'node_modules/x/cpu.yaml', 'deployments/t/a/values.yml']) {
+      expect(limitOf(rel), rel).toBe(HELM_FILE_BYTES)
     }
   })
 
-  it('a folder with a Chart.yaml naming no Template is no chart: its charts/ and templates/ are walked into, and read as the walk reads them', async () => {
+  it("a command line tool's chart anywhere in the repo is a Template: a rules file in it is one", () => {
     process.env.MAX_VALUES_BYTES = '4096'
-    await put({ 'deployments/t/parent/Chart.yaml': PLAIN_CHART, 'deployments/t/parent/charts/Chart.yaml': PLAIN_CHART })
-    for (const rel of ['deployments/t/parent/charts/Chart.yaml', 'deployments/t/parent/charts/values.yaml', 'deployments/t/parent/templates/Chart.yaml', 'deployments/t/parent/charts/d/Chart.yaml']) {
-      expect(await limitOf(rel), rel).toBe(4096)
-    }
-    // A values.yaml in a folder with no Chart.yaml: the walk does not read it.
-    expect(await limitOf('deployments/t/parent/templates/values.yaml')).toBe(HELM_FILE_BYTES)
-  })
-
-  it('by what the file is, not by what a folder is called: a Template or a deployment named templates, rules or charts', async () => {
-    process.env.MAX_VALUES_BYTES = '4096'
-    await put({ 'deployments/t/templates/Chart.yaml': DEPLOYMENT_CHART, 'deployments/rules/Chart.yaml': DEPLOYMENT_CHART, 'deployments/t/a/rules/Chart.yaml': DEPLOYMENT_CHART, 'deployments/t/charts/Chart.yaml': DEPLOYMENT_CHART })
-    for (const rel of ['charts/templates/Chart.yaml', 'charts/templates/values.yaml', 'charts/rules/values.yaml', 'charts/charts/Chart.yaml',
-      'deployments/t/templates/values.yaml', 'deployments/t/templates/Chart.yaml', 'deployments/rules/values.yaml', 'deployments/t/a/rules/values.yaml',
-      'deployments/t/charts/values.yaml', 'deployments/t/a/templates/Chart.yaml']) {
-      expect(await limitOf(rel), rel).toBe(4096)
-    }
-    // Below a Template named templates: its rules.
-    expect(await limitOf('charts/templates/rules/values.yaml')).toBe(HELM_FILE_BYTES)
-    expect(await limitOf('charts/templates/templates/values.yaml')).toBe(HELM_FILE_BYTES)
-  })
-
-  it("a command line tool's chart anywhere in the repo is a Template: a rules file in it is one", async () => {
-    process.env.MAX_VALUES_BYTES = '4096'
-    await put({ 'other/demo/Chart.yaml': PLAIN_CHART })
     const templates = ['other/demo']
-    expect(await limitOf('other/demo/rules/values.yaml', { templates })).toBe(HELM_FILE_BYTES)
-    expect(await limitOf('other/demo/values.yaml', { templates })).toBe(4096)
-    expect(await limitOf('other/demo/Chart.yaml', { templates })).toBe(4096)
-    // The walk looks into other/demo/templates (other/demo names no Template), and reads a Chart.yaml there.
-    expect(await limitOf('other/demo/templates/Chart.yaml', { templates })).toBe(4096)
+    expect(limitOf('other/demo/rules/values.yaml', { templates })).toBe(HELM_FILE_BYTES)
+    expect(limitOf('other/demo/templates/Chart.yaml', { templates })).toBe(HELM_FILE_BYTES)
+    expect(limitOf('other/demo/values.yaml', { templates })).toBe(4096)
+    expect(limitOf('other/demo/Chart.yaml', { templates })).toBe(4096)
+    // Beside it, no Template's.
+    expect(limitOf('other/demo2/rules/values.yaml', { templates })).toBe(4096)
     // The repo's own folder as the chart.
-    expect(await limitOf('rules/values.yaml', { templates: [''] })).toBe(HELM_FILE_BYTES)
-    expect(await limitOf('values.yaml', { templates: [''] })).toBe(4096)
+    expect(limitOf('rules/values.yaml', { templates: [''] })).toBe(HELM_FILE_BYTES)
+    expect(limitOf('values.yaml', { templates: [''] })).toBe(4096)
   })
 
-  it('follows CHARTS_DIR for the rules folder', async () => {
+  it('follows CHARTS_DIR for the Templates folder', () => {
+    process.env.MAX_VALUES_BYTES = '4096'
     process.env.CHARTS_DIR = 'templates-here'
-    expect(await limitOf('templates-here/demo/rules/values.yaml')).toBe(HELM_FILE_BYTES)
-    await put({ 'charts/demo/Chart.yaml': PLAIN_CHART })
-    expect(await limitOf('charts/demo/Chart.yaml')).toBe(await limitOf('deployments/a/Chart.yaml'))
+    expect(limitOf('templates-here/demo/rules/values.yaml')).toBe(HELM_FILE_BYTES)
+    expect(limitOf('templates-here/demo/values.yaml')).toBe(4096)
+    expect(limitOf('charts/demo/rules/values.yaml')).toBe(4096)
   })
 })
 
 describe('sizeRefusal', () => {
-  it("a deployment's charts/ is told by its Chart.yaml as the walk tells it, on disk or written in the same save", async () => {
-    process.env.MAX_VALUES_BYTES = '4'
-    const big = { rel: 'deployments/t/a/charts/values.yaml', text: 'large' }
-    await put({ 'deployments/t/a/values.yaml': 'demo: {}\n' })
-    // No Chart.yaml: a folder like any other, and a Chart.yaml-less folder's values.yaml is not read.
-    expect(await sizeRefusal([big], { root })).toBe(null)
-    process.env.MAX_VALUES_BYTES = '4096'
-    // Its Chart.yaml written in the same save, naming a Template: a deployment's own charts/.
-    const bigger = { rel: 'deployments/t/a/charts/Chart.yaml', text: 'x'.repeat(5000) }
-    expect(await sizeRefusal([{ rel: 'deployments/t/a/Chart.yaml', text: DEPLOYMENT_CHART }, bigger], { root })).toBe(null)
-    // Naming no Template: the walk reads that Chart.yaml.
-    expect((await sizeRefusal([{ rel: 'deployments/t/a/Chart.yaml', text: PLAIN_CHART }, bigger], { root }))?.body.file).toBe(bigger.rel)
-    // On disk a deployment, its Template taken out in the same save: the same.
-    await put({ 'deployments/t/a/Chart.yaml': DEPLOYMENT_CHART })
-    expect(await sizeRefusal([bigger], { root })).toBe(null)
-    expect((await sizeRefusal([{ rel: 'deployments/t/a/Chart.yaml', text: PLAIN_CHART }, bigger], { root }))?.body.file).toBe(bigger.rel)
-    // Removed in the same save: no chart there.
-    expect((await sizeRefusal([{ rel: 'deployments/t/a/Chart.yaml', text: null }, bigger], { root }))?.body.file).toBe(bigger.rel)
-  })
-
-  it('the layout of a folder whose Chart.yaml names no Template: its charts/Chart.yaml and charts/values.yaml are refused like any other folder\'s', async () => {
-    process.env.MAX_VALUES_BYTES = String(1024 * 1024)
-    await put({ 'deployments/t/parent/Chart.yaml': PLAIN_CHART })
-    const text = 'x'.repeat(2 * 1024 * 1024)
-    for (const rel of ['deployments/t/parent/charts/Chart.yaml', 'deployments/t/other/Chart.yaml']) {
-      expect((await sizeRefusal([{ rel, text }], { root }))?.body.file, rel).toBe(rel)
-    }
-    expect((await sizeRefusal([{ rel: 'deployments/t/parent/charts/Chart.yaml', text: PLAIN_CHART }, { rel: 'deployments/t/parent/charts/values.yaml', text }], { root }))?.body.file)
-      .toBe('deployments/t/parent/charts/values.yaml')
-  })
-
-  it("exactly Helm's 5 MiB is written; one byte more is refused, naming the file, its size and the limit", async () => {
-    expect(await sizeRefusal([{ rel: 'charts/demo/rules/cpu.yaml', text: 'x'.repeat(HELM_FILE_BYTES) }], { root })).toBe(null)
-    expect(await sizeRefusal([{ rel: 'charts/demo/rules/cpu.yaml', text: 'x'.repeat(HELM_FILE_BYTES + 1) }], { root })).toEqual({ status: 400, body: {
+  it("exactly Helm's 5 MiB is written; one byte more is refused, naming the file, its size and the limit", () => {
+    expect(sizeRefusal([{ rel: 'charts/demo/rules/cpu.yaml', text: 'x'.repeat(HELM_FILE_BYTES) }])).toBe(null)
+    expect(sizeRefusal([{ rel: 'charts/demo/rules/cpu.yaml', text: 'x'.repeat(HELM_FILE_BYTES + 1) }])).toEqual({ status: 400, body: {
       error: 'charts/demo/rules/cpu.yaml would be 5.0 MiB (5242881 bytes), larger than 5 MiB (5242880 bytes), the most Helm reads in a chart file: nothing was saved. Make what goes into it shorter',
       file: 'charts/demo/rules/cpu.yaml', tooLarge: true } })
   })
 
-  it('counts bytes, not characters, of a text or a Buffer', async () => {
+  it('counts bytes, not characters, of a text or a Buffer', () => {
     process.env.MAX_VALUES_BYTES = '9'
-    expect(await sizeRefusal([{ rel: 'a/Chart.yaml', text: '中中中' }], { root })).toBe(null) // 9 bytes
-    expect((await sizeRefusal([{ rel: 'a/Chart.yaml', text: '中中中a' }], { root }))?.body.error).toMatch(/would be 10 bytes, larger than 9 bytes/)
-    expect((await sizeRefusal([{ rel: 'a/Chart.yaml', text: Buffer.alloc(10) }], { root }))?.status).toBe(400)
+    expect(sizeRefusal([{ rel: 'a/Chart.yaml', text: '中中中' }])).toBe(null) // 9 bytes
+    expect(sizeRefusal([{ rel: 'a/Chart.yaml', text: '中中中a' }])?.body.error).toMatch(/would be 10 bytes, larger than 9 bytes/)
+    expect(sizeRefusal([{ rel: 'a/Chart.yaml', text: Buffer.alloc(10) }])?.status).toBe(400)
   })
 
-  it("at Helm's maximum there is no MAX_VALUES_BYTES to raise", async () => {
+  it("at Helm's maximum there is no MAX_VALUES_BYTES to raise", () => {
     process.env.MAX_VALUES_BYTES = String(HELM_FILE_BYTES)
-    expect((await sizeRefusal([{ rel: 'a/Chart.yaml', text: 'x'.repeat(HELM_FILE_BYTES + 1) }], { root })).body.error).toMatch(/: nothing was saved\. Make it shorter$/)
+    expect(sizeRefusal([{ rel: 'a/Chart.yaml', text: 'x'.repeat(HELM_FILE_BYTES + 1) }]).body.error).toMatch(/: nothing was saved\. Make it shorter$/)
   })
 
-  it('removals, links and folders are not sized; the first file too large is named', async () => {
+  it('removals, links and folders are not sized; the first file too large is named', () => {
     process.env.MAX_VALUES_BYTES = '4'
-    expect(await sizeRefusal([{ rel: 'a/values.yaml', text: null }, { rel: 'b/values.yaml', link: '../c' }, { rel: 'd', makeFolder: true }], { root })).toBe(null)
-    expect((await sizeRefusal([{ rel: 'a/x.yaml', text: 'small' }, { rel: 'b/Chart.yaml', text: 'large' }, { rel: 'c/Chart.yaml', text: 'large' }], { root })).body.file).toBe('b/Chart.yaml')
+    expect(sizeRefusal([{ rel: 'a/values.yaml', text: null }, { rel: 'b/values.yaml', link: '../c' }, { rel: 'd', makeFolder: true }])).toBe(null)
+    expect(sizeRefusal([{ rel: 'a/x.yaml', text: 'small' }, { rel: 'b/Chart.yaml', text: 'large' }, { rel: 'c/Chart.yaml', text: 'large' }]).body.file).toBe('b/Chart.yaml')
   })
 })
 

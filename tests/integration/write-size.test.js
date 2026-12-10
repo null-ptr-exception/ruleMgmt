@@ -254,6 +254,57 @@ describe("a deployment in the charts/ folder of a folder whose Chart.yaml names 
   }, 60_000)
 })
 
+// A deployment the walk never looks into (in node_modules, in a deployment's
+// own charts/) is still a deployment to sync, which reads its Chart.yaml
+// as one: up to MAX_VALUES_BYTES. Made by hand where the app makes none,
+// then listed as a target; a write that would take its Chart.yaml over
+// the limit left sync calling it "not a deployment on disk" from then on.
+describe('a sync target in a folder the walk does not look into (MAX_VALUES_BYTES=4096)', () => {
+  const LIMIT = 4096
+  const SRC = 'deployments/t/a'
+  for (const [where, TGT, made] of [
+    ['node_modules', 'deployments/t/node_modules/b', 'deployments/t/nm/b'],
+    ["a deployment's own charts/", 'deployments/t/a/charts/y', 'deployments/t/q/charts/y'],
+  ]) {
+    describe(where, () => {
+      let r
+      beforeAll(async () => {
+        r = await repoWith(`sync-out-of-walk-${TGT.split('/')[2]}`, { MAX_VALUES_BYTES: String(LIMIT) })
+        // Made where the app makes deployments, at the same depth, then moved.
+        await r.must(r.api('POST', '/api/v2/folders/init', { folder: made, chart: 'demo' }))
+        await fs.mkdir(path.dirname(path.join(r.root, TGT)), { recursive: true })
+        await fs.rename(path.join(r.root, made), path.join(r.root, TGT))
+        await fs.rm(path.join(r.root, made.split('/').slice(0, 3).join('/')), { recursive: true, force: true })
+        await fs.writeFile(path.join(r.root, 'sync.yaml'), `syncs:\n  - source: ${SRC}\n    targets:\n      - ${TGT}\n`)
+        // The target's Chart.yaml just under the limit, with a description of its own.
+        const tgtChart = path.join(r.root, TGT, 'Chart.yaml')
+        const now = await fs.readFile(tgtChart, 'utf-8')
+        await fs.writeFile(tgtChart, `${now}description: ${'d'.repeat(LIMIT - Buffer.byteLength(now) - 20)}\n`)
+        // The source's Template asked for with tags: a save copies them to the target.
+        const srcChart = path.join(r.root, SRC, 'Chart.yaml')
+        await fs.writeFile(srcChart, (await fs.readFile(srcChart, 'utf-8')).replace(/(\n\s+)(repository: .*)/, `$1$2$1tags: [${'t'.repeat(300)}]`))
+      }, 60_000)
+
+      it("saving the source, whose Template copy would take the target's Chart.yaml over the limit, is refused naming it; nothing is written and the target is still synced", async () => {
+        expect((await fs.stat(path.join(r.root, TGT, 'Chart.yaml'))).size).toBeLessThanOrEqual(LIMIT)
+        const before = await snapshot(r.root)
+        const res = await r.api('POST', `/api/v2/deployments/demo/a?folder=${encodeURIComponent(SRC)}`, { values: { cpu: [{ job: 'b' }] } })
+        expect(res.status, res.text.slice(0, 400)).toBe(400)
+        expect(res.data.file).toBe(`${TGT}/Chart.yaml`)
+        expect(res.data.error).toMatch(/larger than 4 KiB \(4096 bytes\), the most AlertForge reads in a values file: nothing was saved/)
+        expect(await snapshot(r.root)).toEqual(before)
+        // Once the source asks for no more than fits, the target is copied to, not skipped.
+        const srcChart = path.join(r.root, SRC, 'Chart.yaml')
+        await fs.writeFile(srcChart, (await fs.readFile(srcChart, 'utf-8')).replace(/\n\s+tags: \[t+\]/, ''))
+        const ok = await r.api('POST', `/api/v2/deployments/demo/a?folder=${encodeURIComponent(SRC)}`, { values: { cpu: [{ job: 'c' }] } })
+        expect(ok.status, ok.text.slice(0, 400)).toBe(200)
+        expect(ok.data.syncFailed ?? []).toEqual([])
+        expect(await fs.readFile(path.join(r.root, TGT, 'values.yaml'), 'utf-8')).toMatch(/job: c/)
+      }, 60_000)
+    })
+  }
+})
+
 describe('the command line tools write through the same check', () => {
   it('gen-rules on rules that make a template over 5 MiB stops naming it, and writes nothing', async () => {
     const root = path.join(tmp, 'cli')

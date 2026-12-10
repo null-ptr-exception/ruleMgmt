@@ -62,15 +62,24 @@ const bodyRefused = env => (err, req, res, next) => {
 export const BODY_MAX_DEPTH = 256
 
 // How deep `v` goes, a map or a list being one level; stops counting past `max`.
-function depthOf(v, max) {
+// Only maps and lists are kept to look into: a scalar adds no level, and a
+// body of a million numbers or texts is then gone through without one
+// allocation each. Two stacks side by side, a value and its depth.
+const isNode = x => x !== null && typeof x === 'object'
+export function depthOf(v, max) {
+  if (!isNode(v)) return 0
   let deepest = 0
-  const stack = [[v, 1]]
-  while (stack.length) {
-    const [x, d] = stack.pop()
-    if (x === null || typeof x !== 'object') continue
+  const nodes = [v]
+  const depths = [1]
+  while (nodes.length) {
+    const x = nodes.pop()
+    const d = depths.pop()
     if (d > deepest) deepest = d
     if (deepest > max) return deepest
-    for (const k in x) if (Object.hasOwn(x, k)) stack.push([x[k], d + 1])
+    const look = child => { if (isNode(child)) { nodes.push(child); depths.push(d + 1) } }
+    // A list by its index: `for…in` would make a text of each index.
+    if (Array.isArray(x)) for (let i = 0; i < x.length; i++) look(x[i])
+    else for (const k in x) if (Object.hasOwn(x, k)) look(x[k])
   }
   return deepest
 }

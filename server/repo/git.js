@@ -1,8 +1,10 @@
 /**
  * repoGit(root): the one way to call git with a value that came from a request.
  * Such a value is never read by git as an option: it goes after
- * `--end-of-options`, or is the value of an option in the same argument
- * (`--message=<text>`); names git gives back are read with `-z`.
+ * `--end-of-options`, or is the value of an option in the same argument, or
+ * is written to git's standard input (a commit message: `--file=-`, so a
+ * message of any length goes, past the 128 KiB one argument may hold);
+ * names git gives back are read with `-z`.
  *
  *   const g = repoGit(root)
  *   await g.commitOf('HEAD~1')   → { ok: true, ref: 'HEAD~1' }
@@ -11,7 +13,7 @@
  *   await g.working('deployments/a/values.yaml')       → its text in the work tree ('' when not there);
  *                                                        a link as git keeps it, its target
  *   await g.commit('Raise the threshold')               → git commit with that message
- *   await g.log(format, 20, 20)                         → commits 21–40, one line each
+ *   await g.log(20, 20, { subject: 500, author: 200 }) → commits 21–40: { sha, shortSha, date, author, message }
  *   await ignoredByGit(root, ['scratch', 'deployments/a']) → Set { 'scratch' }
  *
  * A ref is taken exactly when it is one of the forms the policy allows (a
@@ -21,7 +23,7 @@
  */
 import fs from 'fs/promises'
 import path from 'path'
-import git from '../lib/git.js'
+import git, { gitWithInput, gitFields, cutText } from '../lib/git.js'
 
 // What a diff takes as a commit: a commit id as git log names it, HEAD,
 // with ~N and ^N steps back.
@@ -68,16 +70,29 @@ export function repoGit(root) {
 
     /**
      * One page of the history: `limit` commits after the first `skip`
-     * (whole numbers the caller has bounded), one line each in `format`.
+     * (whole numbers the caller has bounded), each with its subject (first
+     * line) and author name cut to `most.subject` and `most.author`
+     * characters (cutText). What is read of each is bounded in bytes as it
+     * comes (gitFields), so a page is small whatever was committed — here
+     * or with plain git, of any length, of characters of any width (a
+     * combining mark has none). The commit keeps its whole message.
      */
-    log(format, skip, limit) {
+    async log(skip, limit, most) {
       if (!Number.isInteger(skip) || !Number.isInteger(limit) || skip < 0 || limit < 1) throw new TypeError('log takes whole numbers')
-      return git(root, 'log', `--format=${format}`, `--skip=${skip}`, '-n', String(limit))
+      // Each field ended by a NUL (-z ends the last too), which no subject or name holds.
+      const fields = await gitFields(root, ['log', '-z', '--format=%H%x00%h%x00%aI%x00%an%x00%s', `--skip=${skip}`, '-n', String(limit)],
+        4 * Math.max(most.subject, most.author) + 4)
+      const commits = []
+      for (let i = 0; i + 4 < fields.length; i += 5) {
+        const [sha, shortSha, date] = fields.slice(i, i + 3).map(f => f.bytes.toString('latin1'))
+        commits.push({ sha, shortSha, date, author: cutText(fields[i + 3], most.author), message: cutText(fields[i + 4], most.subject) })
+      }
+      return commits
     },
 
-    /** A commit of what is staged, with the message as written. */
+    /** A commit of what is staged, with the message as written; quiet: git would print its first line back. */
     commit(message) {
-      return git(root, 'commit', `--message=${message}`)
+      return gitWithInput(root, message, 'commit', '--quiet', '--file=-')
     },
   }
 }

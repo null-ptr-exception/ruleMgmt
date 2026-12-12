@@ -98,15 +98,18 @@ import fs from 'fs/promises'
 import { constants as fsConstants } from 'fs'
 import path from 'path'
 import { randomBytes, createHash } from 'crypto'
+import { Buffer } from 'node:buffer'
 import { openRepo } from './openRepo.js'
 import { decide } from './policy.js'
-import { realPlace } from './paths.js'
+import { realPlace, LEGACY_VALUES_SUFFIX } from './paths.js'
 import { withSyncRegistryLock, holdsLock } from './lock.js'
 import { writeRefusal, placeProblem } from './writePath.js'
 import { repoRel } from './readRepoFile.js'
 import { whyNotListed } from './readRepoDir.js'
 import { ignoredByGit } from './git.js'
 import { logger } from '../lib/logger.js'
+import { maxValuesBytes, raiseHint, sizeText, HELM_FILE_BYTES, VALUES_FILE_MOST, CHART_FILE_MOST } from './limits.js'
+import { chartsDir } from './template.js'
 
 const CHANGES = new Map()
 
@@ -509,14 +512,19 @@ async function putBack(root, step) {
  * holds) into the repo at `root`, all or none; `places` (rel → real
  * folder) the folders they must be written in. applyChange calls it
  * holding the commit lock; a command line tool (lib/chartFiles.js
- * writeToolFiles) calls it with no lock and no `places`.
+ * writeToolFiles) calls it with no lock and no `places`, and names the
+ * Template folder it writes in `templates` (it may be outside CHARTS_DIR:
+ * see readLimitOf). A file larger than its readers take is refused first
+ * (sizeRefusal).
  *   → { ok: true, written: [rel] }
  *   → { ok: false, answer: { status: 409, body: { error, file } } }   nothing changed
  *   → { ok: false, answer: { status: 500, body: { error, file, notRestored, left? } } }
  *     left: [{ file, at }] content moved aside that could not be moved back,
  *     and where it is now (a parked name, never swept)
  */
-export async function writeFiles(root, files, { places } = {}) {
+export async function writeFiles(root, files, { places, templates = [] } = {}) {
+  const tooLarge = sizeRefusal(files, { templates })
+  if (tooLarge) return { ok: false, answer: tooLarge }
   const made = []
   const steps = []
   for (const f of files) {
@@ -549,6 +557,87 @@ export async function writeFiles(root, files, { places } = {}) {
       .catch(err => logger.error(`${step.rel}: what was moved aside to remove it could not be removed (${err.code || err.message}): ${path.basename(step.before.aside)}`))
   }
   return { ok: true, written: files.map(f => f.rel) }
+}
+
+const OWN_NAMES = new Set(['values.yaml', 'Chart.yaml'])
+
+// The Template folder `dir` is in or is, or null: `<CHARTS_DIR>/<name>`,
+// or one of `templates` (a folder a command line tool was given, which may
+// be anywhere in the repo).
+function templateOf(dir, templates) {
+  const charts = chartsDir()
+  const found = [...templates]
+  if (charts !== null && dir.startsWith(`${charts}/`)) found.push(`${charts}/${dir.slice(charts.length + 1).split('/')[0]}`)
+  // '' or '.': the repo's own folder is the Template, and holds everything.
+  const whole = t => t === '' || t === '.'
+  const t = found.find(t => whole(t) || dir === t || dir.startsWith(`${t}/`))
+  return t === undefined ? null : whole(t) ? '.' : t
+}
+
+/**
+ * How large the readers take the file `rel`, by its name and whether it is
+ * in a Template's folder — not by what the folder around it is today: a
+ * deployment's Chart.yaml and values files are read as Helm reads them
+ * (helmYaml.js), up to MAX_VALUES_BYTES, by readers that never ask the
+ * walk whether the folder is one — sync for each target sync.yaml lists,
+ * a deployment's page and save for the folder they are given, Preview,
+ * a `_common`'s users and the stack above a deployment, check-deployment
+ * on any folder, the migration. So up to MAX_VALUES_BYTES:
+ *   - a Chart.yaml, a values.yaml or a legacy `<name>-values.yaml`
+ *     anywhere outside a Template's folder (hidden, node_modules, a
+ *     deployment's charts/ or templates/, a folder with no Chart.yaml, the
+ *     repo's own folder: any of them may be read as a deployment's);
+ *   - a Template's own Chart.yaml and values.yaml (template.js): the
+ *     Templates folder's `<name>`, or one of `templates` (a folder a
+ *     command line tool was given, anywhere).
+ * Any other file up to Helm's own limit for a chart file (readRepoFile.js):
+ * a rules file, a generated template, routing.yaml, and anything else
+ * inside a Template's folder (a rules file named values.yaml, a template
+ * named Chart.yaml): only the Template's readers read there, as what it is.
+ *   readLimitOf('charts/templates/Chart.yaml')            → MAX_VALUES_BYTES (a Template named templates)
+ *   readLimitOf('charts/demo/rules/values.yaml')          → 5 MiB (a rules file)
+ *   readLimitOf('deployments/t/node_modules/b/Chart.yaml') → MAX_VALUES_BYTES (sync may read it as a target's)
+ *   readLimitOf('deployments/t/a/routing.yaml')           → 5 MiB
+ */
+export function readLimitOf(rel, { templates = [] } = {}) {
+  if (readAsValues(rel, templates)) {
+    const bytes = maxValuesBytes()
+    return { bytes, most: VALUES_FILE_MOST, todo: `Make it shorter${raiseHint(bytes)}` }
+  }
+  return { bytes: HELM_FILE_BYTES, most: CHART_FILE_MOST, todo: 'Make what goes into it shorter' }
+}
+
+// Whether a reader may read `rel` as a values file (readLimitOf).
+function readAsValues(rel, templates) {
+  const name = path.posix.basename(rel)
+  const own = OWN_NAMES.has(name)
+  if (!own && !name.endsWith(LEGACY_VALUES_SUFFIX)) return false
+  const dir = path.posix.dirname(rel)
+  const t = templateOf(dir, templates)
+  return t === null || (own && dir === t)
+}
+
+/**
+ * The 400 of a write that holds a file the readers would refuse for its
+ * size, or null: written, it could not be opened again (the page that
+ * saved it shows it as unreadable, and cannot save it back). Looked at
+ * before anything is written, so nothing is. `templates`: as readLimitOf.
+ *   charts/demo/Chart.yaml of 2 MiB
+ *     → 400 { error: 'charts/demo/Chart.yaml would be 2.0 MiB (2097256 bytes), larger than
+ *        1 MiB (1048576 bytes), the most AlertForge reads in a values file: nothing was saved.
+ *        Make it shorter, or raise MAX_VALUES_BYTES to allow more', file: 'charts/demo/Chart.yaml' }
+ */
+export function sizeRefusal(files, { templates = [] } = {}) {
+  for (const f of files) {
+    if (f.text === null || f.text === undefined || f.link !== undefined) continue
+    const size = Buffer.isBuffer(f.text) ? f.text.length : Buffer.byteLength(String(f.text))
+    const limit = readLimitOf(f.rel, { templates })
+    if (size <= limit.bytes) continue
+    return { status: 400, body: {
+      error: `${f.rel} would be ${sizeText(size)}, larger than ${sizeText(limit.bytes)}, ${limit.most}: nothing was saved. ${limit.todo}`,
+      file: f.rel, tooLarge: true } }
+  }
+  return null
 }
 
 // Content moved aside that takeBack could not move back, and where it is

@@ -1202,6 +1202,13 @@ copied to it.
 
 Saving only writes files. **Git** → **Changes** shows the diff, a commit
 message box, and **Discard all changes** if you would rather start over.
+The message is committed as written, whatever its length (up to what one
+request holds); an empty or blank one is refused. **Git** → **History**
+lists each commit by its first line, cut to 500 characters (中, an emoji
+and a combining accent each count as one) and its author's name to 200,
+ending in `..` when cut — so a commit of any length or characters, made here
+or with git, never stops the list from opening. The commit itself keeps the
+whole message.
 
 A save, delete or removal that the server is killed in the middle of can
 leave what it was removing moved aside, beside where it was, as
@@ -1363,7 +1370,28 @@ commit hook that fails — is reported as a failure, naming it, instead.
 A save or a commit that fails in a way the server did not expect is
 answered at once (500, "the cause is in its log") and lets the next one
 go at once, instead of leaving it waiting. A request whose body is not
-JSON, or is over 100 KB, is answered 400 or 413 saying so.
+JSON is answered 400 saying so. A request body may be as large as twice
+`MAX_VALUES_BYTES` and 1 MiB more — 3 MiB by default, 11 MiB with
+`MAX_VALUES_BYTES` at its 5 MiB maximum — room for a values file at that
+limit, sent as text or as rows; a larger body is answered 413 naming the
+limit. A values file larger than `MAX_VALUES_BYTES` is still
+refused on its own, naming that limit. A save that would write a file
+AlertForge could not open again is refused before anything is written,
+naming the file, the size it would have and the limit: a `Chart.yaml`,
+`values.yaml` or legacy `<name>-values.yaml` over `MAX_VALUES_BYTES` (a
+Template description of 2 MiB, or a synced target's `Chart.yaml` the
+source's Template would make larger) — anywhere outside the Templates
+folder, since sync, a deployment's page and `check-deployment` read any
+such folder as a deployment, also one in `node_modules`, a hidden folder
+or another deployment's `charts/`; in a Template's folder only its own
+`Chart.yaml` and `values.yaml` — or any other file over Helm's 5 MiB for
+a chart file (anything else in a Template's folder: a rules file, even
+one named `values.yaml`, a template; the
+AlertmanagerConfig of a very long routing table, a cloned Template's
+`values.schema.json`). Nothing of that save is written, so the page keeps
+opening; `gen-rules`, `import-rules` and `gen-chart` stop the same way. A reverse proxy or ingress in front
+of AlertForge may have a smaller body limit of its own: a save it stops
+never reaches AlertForge, so raise that limit there too.
 
 These checks are AlertForge's commit button only: a commit made with git, or
 in the Gitea web editor, does not go through them. `check-repo` (see

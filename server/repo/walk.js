@@ -337,6 +337,30 @@ export async function childEntries(repo, rel) {
 }
 
 /**
+ * Why the walk never looks into the folder `rel`, or null when it does:
+ * `{ at, why }`, the first folder on the way it leaves out
+ * (excludedFolder: by its name — a chart's own templates/ or charts/ only
+ * right inside a deployment or a `_common` chart, as folderEntry tells
+ * them —, the Templates folder, the shared configs' folder) or a link it
+ * does not walk into. The folders are as `repo` has them.
+ *   outOfWalk(repo, 'deployments/t/a/charts/x') → { at: 'deployments/t/a/charts', why: "a chart's own charts/ folder" }
+ *     when deployments/t/a is a deployment; null when it is a folder with a Chart.yaml naming no Template
+ */
+export async function outOfWalk(repo, rel) {
+  const segments = segmentsOf(rel)
+  let inChart = false
+  for (let i = 1; i <= segments.length; i++) {
+    const prefix = segments.slice(0, i).join('/')
+    const excluded = await excludedFolder(repo, prefix, { inChart })
+    if (excluded) return { at: prefix, why: excluded }
+    const e = await folderEntry(repo, prefix)
+    if (e.link) return { at: prefix, why: 'a link, which the walk does not follow' }
+    inChart = isChart(e)
+  }
+  return null
+}
+
+/**
  * Why no new deployment can be made at `rel`, or null. An existing
  * deployment there is no problem: the caller finds it there. Refused:
  * anywhere the walk does not look (excludedFolder, a link on the way),
@@ -359,13 +383,8 @@ export async function newDeploymentProblem(repo, rel) {
     const instead = there && await offeredPath(repo.root, there) ? `: make it in ${there}` : ''
     return `${where}: ${here.why} — a deployment is made in a folder of the repo, not through a link${instead}`
   }
-  let inChart = false
-  for (let i = 1; i <= segments.length; i++) {
-    const prefix = segments.slice(0, i).join('/')
-    const excluded = await excludedFolder(repo, prefix, { inChart })
-    if (excluded) return `${where}: a deployment there would not be seen — ${prefix} is ${excluded}, which AlertForge does not look into`
-    inChart = isChart(await folderEntry(repo, prefix))
-  }
+  const out = await outOfWalk(repo, where)
+  if (out) return `${where}: a deployment there would not be seen — ${out.at} is ${out.why}, which AlertForge does not look into`
   if (segments.includes(COMMON_DIR)) return `${where}: a deployment cannot be made inside a ${COMMON_DIR} folder — ${COMMON_DIR} holds what the deployments beside it inherit`
   for (let i = 1; i < segments.length; i++) {
     const above = segments.slice(0, i).join('/')

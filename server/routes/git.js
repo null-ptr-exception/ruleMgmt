@@ -15,6 +15,9 @@ import { chartsDir } from '../repo/template.js'
 import { withoutPath, answersWithoutPaths } from '../lib/answerPaths.js'
 import { parsePath, pathProblem } from '../repo/paths.js'
 import { repoGit, filesChanging } from '../repo/git.js'
+import { NotLoadedError } from '../repo/loaded.js'
+import { MAX_FILE_BYTES } from '../repo/readRepoFile.js'
+import { shortSize } from '../repo/limits.js'
 
 // `git status --porcelain -z`: each entry NUL-ended, the path as it is (no
 // quoting: `café-prod`, `my folder` and `q"x` reach the page as they are,
@@ -84,6 +87,16 @@ async function parkedRefusal(cwd) {
   const said = parkedSaid(parked, chartsDir())
   return { status: 409, body: { error: 'Commit refused', findings: [...parked.map((p, i) => ({ severity: 'commit', kind: 'parked', regenerable: false, file: p.rel,
     description: `${said[i]}, then commit${inSync(p.original)}` })), ...notListed] } }
+}
+
+/**
+ * What the diff says of a file too large to show on a side (`original`:
+ * before the change, `modified`: after it):
+ *   tooLargeSaid(true, false) → 'The file is larger than 5 MiB before this change, the most AlertForge shows in a diff: no diff is shown'
+ */
+export function tooLargeSaid(original, modified) {
+  const when = original && modified ? 'before and after' : original ? 'before' : 'after'
+  return `The file is larger than ${shortSize(MAX_FILE_BYTES)} ${when} this change, the most AlertForge shows in a diff: no diff is shown`
 }
 
 export default function gitRouter() {
@@ -300,10 +313,19 @@ export default function gitRouter() {
       if (!commit.ok) return res.status(400).json({ error: `Invalid commit: ${commit.why}` })
     }
 
-    const [original, modified] = ref
+    // Each side a Loaded (repo/git.js): absent is '' (a file added or
+    // deleted); one that cannot be read is answered as such (route():
+    // 409 naming it); git failing is a failure, never an empty side.
+    const sides = ref
       ? [await g.show(`${ref}~1`, where.rel), await g.show(ref, where.rel)]
       : [await g.show('HEAD', where.rel), await g.working(where.rel)]
-    res.json({ file, original, modified })
+    const unread = sides.find(s => s.state === 'unreadable' && s.kind !== 'too-big')
+    if (unread) throw new NotLoadedError(unread)
+    const [original, modified] = sides.map(s => s.state === 'unreadable')
+    if (original || modified) {
+      return res.json({ file, original: null, modified: null, tooLarge: { most: MAX_FILE_BYTES, original, modified, message: tooLargeSaid(original, modified) } })
+    }
+    res.json({ file, original: sides[0].state === 'ok' ? sides[0].value.text : '', modified: sides[1].state === 'ok' ? sides[1].value.text : '' })
   }))
 
   router.post('/pull', holdSyncRegistryLock, route('git.pull', {}, async (input, { gitopsDir: cwd, res }) => {

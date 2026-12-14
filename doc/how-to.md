@@ -1383,7 +1383,12 @@ JSON is answered 400 saying so. A request body may be as large as twice
 `MAX_VALUES_BYTES` and 1 MiB more — 3 MiB by default, 11 MiB with
 `MAX_VALUES_BYTES` at its 5 MiB maximum — room for a values file at that
 limit, sent as text or as rows; a larger body is answered 413 naming the
-limit. A values file larger than `MAX_VALUES_BYTES` is still
+limit. A Template's save sends all its rules files in that one request, so
+together they must fit in it: by default two rules files of 1.2 MiB each
+save, two of 1.6 MiB each are answered 413. For a Template that large,
+raise `MAX_VALUES_BYTES`, or write its rules files with
+[`import-rules`](#import-rules-into-a-chart), which writes one file at a
+time and has no request limit. A values file larger than `MAX_VALUES_BYTES` is still
 refused on its own, naming that limit. A save that would write a file
 AlertForge could not open again is refused before anything is written,
 naming the file, the size it would have and the limit: a `Chart.yaml`,

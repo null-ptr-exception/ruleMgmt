@@ -211,3 +211,78 @@ describe('a side that cannot be read is answered as such, not as an empty file',
     expect(bin.data).toMatchObject({ original: asText, modified: asText })
   })
 })
+
+// A file whose bytes are not UTF-8 (a .tgz, a binary) is read up to the same
+// 5 MiB of its bytes as any other file, and shown as text as before: each
+// byte that is not UTF-8 is one U+FFFD, three bytes of text, so its text
+// may be three times the file. HEAD and the work tree show it alike.
+describe('the diff of a file that is not UTF-8', () => {
+  let root, server, base, added
+  // The same bytes every run: a small linear congruential generator.
+  const noise = n => {
+    const b = Buffer.alloc(n)
+    for (let i = 0, x = 12345; i < n; i++) { x = (Math.imul(x, 1103515245) + 12345) >>> 0; b[i] = x >>> 24 }
+    return b
+  }
+  const BOM = Buffer.from([0xef, 0xbb, 0xbf])
+  const FILES = {
+    'ff-2m.bin': Buffer.alloc(2 * MiB, 0xff),
+    'ff-4m.bin': Buffer.alloc(4 * MiB, 0xff),
+    'noise-3m.tgz': noise(3 * MiB),
+    'ff-at-most.bin': Buffer.alloc(MOST, 0xff),
+    'bom.yaml': Buffer.concat([BOM, Buffer.from('a: 1\n')]),
+    'bom-ff.bin': Buffer.concat([BOM, Buffer.alloc(2 * MiB, 0xff)]),
+  }
+  const PAST = { 'ff-past-most.bin': Buffer.alloc(MOST + 1, 0xff) }
+  const diff = async (file, ref) => {
+    const q = new URLSearchParams({ file, ...(ref ? { ref } : {}) })
+    const r = await fetch(`${base}/api/v2/git/diff?${q}`)
+    return { status: r.status, data: await r.json() }
+  }
+
+  beforeAll(async () => {
+    root = await newRepo('git-diff-bytes-')
+    await write(root, 'small.yaml', 'a: 1\n')
+    await commitAll(root, 'first')
+    for (const [f, bytes] of Object.entries({ ...FILES, ...PAST })) await write(root, f, bytes)
+    await commitAll(root, 'not UTF-8')
+    added = (await git(root, 'rev-parse', 'HEAD')).trim()
+    ;({ server, base } = await makeApp(root))
+  }, 60_000)
+  afterAll(async () => {
+    if (server) await new Promise(r => server.close(r))
+    if (root) await fs.rm(root, { recursive: true, force: true })
+  })
+
+  it.each(Object.keys(FILES))('%s: the changes show it at HEAD and in the work tree as the same text', async f => {
+    const { status, data } = await diff(f)
+    expect(status).toBe(200)
+    expect(data.tooLarge).toBeUndefined()
+    expect(data.original === FILES[f].toString('utf8')).toBe(true)
+    expect(data.original === data.modified).toBe(true)
+  })
+
+  it.each(Object.keys(FILES))('%s: the commit that added it shows its text', async f => {
+    const { status, data } = await diff(f, added)
+    expect(status).toBe(200)
+    expect(data.original).toBe('')
+    expect(data.modified === FILES[f].toString('utf8')).toBe(true)
+  })
+
+  it('a byte order mark at the start is kept on both sides', async () => {
+    for (const f of ['bom.yaml', 'bom-ff.bin']) {
+      const { data } = await diff(f)
+      expect(data.original.startsWith('﻿'), f).toBe(true)
+      expect(data.modified.startsWith('﻿'), f).toBe(true)
+    }
+  })
+
+  it('one byte past 5 MiB is said to be too large, at HEAD, in the work tree and at a commit', async () => {
+    const changes = await diff('ff-past-most.bin')
+    expect(changes.status).toBe(200)
+    expect(changes.data).toMatchObject({ original: null, modified: null, tooLarge: { most: MOST, original: true, modified: true } })
+    const commit = await diff('ff-past-most.bin', added)
+    expect(commit.status).toBe(200)
+    expect(commit.data).toMatchObject({ original: null, modified: null, tooLarge: { most: MOST, original: false, modified: true } })
+  })
+})

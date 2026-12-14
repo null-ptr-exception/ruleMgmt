@@ -1213,7 +1213,9 @@ whole message.
 The diff of a file — in **Changes** and at a commit in **History** — shows
 both sides of a file up to 5 MiB, the most AlertForge writes or reads of a
 file, so a change of one line in a large rules or values file shows that
-line. A file larger than that (committed with git) is not shown: the panel
+line. The 5 MiB are the file's bytes, whatever they are: a file that is not
+UTF-8 text (a packaged chart, an image) is shown as text, each byte that is
+not UTF-8 as �, the same before and after. A file larger than that (committed with git) is not shown: the panel
 says it is larger than 5 MiB before or after the change, and no diff is
 shown — never the whole file as added or deleted. A file in the work tree
 that cannot be read (no permission) is named as such, and a diff git

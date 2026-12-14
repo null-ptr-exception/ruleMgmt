@@ -37,17 +37,24 @@ function said(err, stdout, stderr, args, most) {
 }
 
 export default function git(cwd, ...args) {
-  return gitUpTo(cwd, GIT_OUTPUT_MOST, ...args)
+  return run(cwd, GIT_OUTPUT_MOST, 'utf8', args)
 }
 
 /**
- * git whose output may be up to `most` bytes, not GIT_OUTPUT_MOST: for a
- * file's content at a commit, whose size was asked first (repo/git.js).
- * More than that fails, as git() does past its limit.
+ * git whose output is bytes, up to `most` of them, not GIT_OUTPUT_MOST:
+ * for a file's content at a commit, whose size in bytes was asked first
+ * (repo/git.js). The limit is on git's own bytes, whatever they are: a file
+ * that is not UTF-8 decodes to more text than that (each such byte is a
+ * U+FFFD, three bytes), and the caller decodes it. More than `most` fails,
+ * as git() does past its limit.
  */
-export function gitUpTo(cwd, most, ...args) {
+export function gitBytesUpTo(cwd, most, ...args) {
+  return run(cwd, most, 'buffer', args)
+}
+
+function run(cwd, most, encoding, args) {
   return new Promise((resolve, reject) => {
-    track(execFile('git', args, { cwd, timeout: 60000, maxBuffer: most }, (err, stdout, stderr) => {
+    track(execFile('git', args, { cwd, timeout: 60000, maxBuffer: most, encoding }, (err, stdout, stderr) => {
       if (err) reject(gitFailure(err, stdout, stderr, args, most))
       else resolve(stdout)
     }))

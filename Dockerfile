@@ -56,10 +56,12 @@ RUN apk add --no-cache git
 RUN git clone --depth 1 --branch ${PROMETHEUS3_VERSION} https://github.com/prometheus/prometheus /src
 WORKDIR /src
 # The same module upgrades as promtool's, where 3.x's are older. Checked
-# against v3.13.5's go.mod (klauspost/compress v1.18.7, x/crypto v0.57.0,
-# x/net v0.60.0, x/text v0.42.0, grpc v1.83.1): each pin is newer — compare
-# again when the version moves.
+# against v3.13.5's go.mod (go-openapi/swag/yamlutils v0.26.0,
+# klauspost/compress v1.18.7, x/crypto v0.57.0, x/net v0.60.0, x/text
+# v0.42.0, grpc v1.83.1): each pin is newer — compare again when the
+# version moves.
 RUN go get \
+      github.com/go-openapi/swag/yamlutils@v0.27.3 \
       github.com/klauspost/compress@v1.20.5 \
       golang.org/x/crypto@v0.58.0 \
       golang.org/x/net@v0.62.0 \

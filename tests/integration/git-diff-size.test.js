@@ -192,7 +192,9 @@ describe('a side that cannot be read is answered as such, not as an empty file',
     }
   })
 
-  it('a work tree file that cannot be read is named as unreadable, not shown as deleted', async () => {
+  // root reads a file whatever its mode, and chmod does not take read
+  // permission away on Windows: the file is still read there.
+  it.skipIf(process.getuid?.() === 0 || process.platform === 'win32')('a work tree file that cannot be read is named as unreadable, not shown as deleted', async () => {
     const { status, data } = await diff('locked.yaml')
     expect(status).toBe(409)
     expect(data).toMatchObject({ unreadable: true })

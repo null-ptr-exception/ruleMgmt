@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import { apiFetch } from '../lib/apiFetch.js'
-import { Typography, Spin, Empty } from 'antd'
+import { Typography, Spin, Empty, Alert } from 'antd'
 import { MergeView } from '@codemirror/merge'
 import { EditorView } from '@codemirror/view'
 import { EditorState } from '@codemirror/state'
@@ -22,15 +22,19 @@ export default function GitDiffViewer({ selectedFile }) {
     const params = new URLSearchParams({ file: selectedFile.file })
     if (selectedFile.ref) params.set('ref', selectedFile.ref)
 
+    // A refusal or failure is shown in the server's words, never as an empty diff.
     apiFetch(`/api/v2/git/diff?${params}`)
-      .then(res => res.ok ? res.json() : null)
+      .then(async res => {
+        const data = await res.json().catch(() => null)
+        return res.ok && data ? data : { file: selectedFile.file, error: data?.error || `The diff could not be loaded (${res.status})` }
+      })
       .then(data => { setDiff(data); setLoading(false) })
-      .catch(() => { setDiff(null); setLoading(false) })
+      .catch(() => { setDiff({ file: selectedFile.file, error: 'The diff could not be loaded' }); setLoading(false) })
   }, [selectedFile?.file, selectedFile?.ref])
 
   useEffect(() => {
     if (viewRef.current) { viewRef.current.destroy(); viewRef.current = null }
-    if (!containerRef.current || !diff) return
+    if (!containerRef.current || !diff || diff.error || diff.tooLarge) return
 
     const yamlLang = StreamLanguage.define(yaml)
     const extensions = [yamlLang, EditorView.editable.of(false), EditorState.readOnly.of(true)]
@@ -58,6 +62,8 @@ export default function GitDiffViewer({ selectedFile }) {
         <Text code style={{ fontSize: 12 }}>{diff?.file}</Text>
         {selectedFile.ref && <Text type="secondary" style={{ fontSize: 11, marginLeft: 8 }}>{selectedFile.ref.slice(0, 7)}</Text>}
       </div>
+      {diff?.tooLarge && <Alert type="info" showIcon style={{ margin: 12 }} message={diff.tooLarge.message} />}
+      {diff?.error && <Alert type="error" showIcon style={{ margin: 12 }} message={diff.error} />}
       <div ref={containerRef} style={{ flex: 1, overflow: 'auto' }} />
     </div>
   )

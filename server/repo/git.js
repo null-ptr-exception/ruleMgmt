@@ -9,8 +9,9 @@
  *   const g = repoGit(root)
  *   await g.commitOf('HEAD~1')   → { ok: true, ref: 'HEAD~1' }
  *   await g.commitOf('deadbeef') → { ok: false, kind: 'missing', why: 'deadbeef is no commit of this repo' }
- *   await g.show('HEAD', 'deployments/a/values.yaml') → its text at HEAD, or '' when it is not there
- *   await g.working('deployments/a/values.yaml')       → its text in the work tree ('' when not there);
+ *   await g.show('HEAD', 'deployments/a/values.yaml') → ok({ text }) at HEAD; absent when it is not there;
+ *                                                        unreadable, kind too-big, past 5 MiB
+ *   await g.working('deployments/a/values.yaml')       → the same of the work tree;
  *                                                        a link as git keeps it, its target
  *   await g.commit('Raise the threshold')               → git commit with that message
  *   await g.log(20, 20, { subject: 500, author: 200 }) → commits 21–40: { sha, shortSha, date, author, message }
@@ -23,7 +24,13 @@
  */
 import fs from 'fs/promises'
 import path from 'path'
-import git, { gitWithInput, gitFields, cutText } from '../lib/git.js'
+import git, { gitWithInput, gitFields, cutText, gitUpTo } from '../lib/git.js'
+import { absent, ok, unreadable } from './loaded.js'
+import { readRepoFile, whyNotRead, MAX_FILE_BYTES } from './readRepoFile.js'
+import { CHART_FILE_MOST } from './limits.js'
+
+/** Why a side of a diff is not read: as readRepoFile says it of a file in the work tree. */
+const TOO_BIG_FOR_DIFF = `it is larger than ${MAX_FILE_BYTES / 1024 / 1024} MiB, ${CHART_FILE_MOST}`
 
 // What a diff takes as a commit: a commit id as git log names it, HEAD,
 // with ~N and ^N steps back.
@@ -48,24 +55,45 @@ export function repoGit(root) {
       return { ok: true, ref }
     },
 
-    /** The file's text at a commit `commitOf` took, or '' when it is not there. */
-    show(ref, file) {
-      return git(root, 'show', '--end-of-options', `${ref}:${file}`).catch(() => '')
+    /**
+     * The file at a commit `commitOf` took (or one before it, `ref~1`), as
+     * a Loaded (see the top): absent only when the path is not in that
+     * commit, or the commit is not there (the first one has no `~1`);
+     * too-big past MAX_FILE_BYTES, asked before anything is read; else its
+     * text (a link: where it points, as git keeps it). Any other failure of
+     * git is thrown, never taken as a file that is not there.
+     */
+    async show(ref, file) {
+      // -q: exit 1, and nothing said, when the name does not resolve.
+      const id = await git(root, 'rev-parse', '-q', '--verify', '--end-of-options', `${ref}:${file}`)
+        .then(out => out.trim(), err => (err.exitCode === 1 ? null : Promise.reject(err)))
+      if (id === null) return absent(file)
+      const [, type, size] = (await gitWithInput(root, `${id}\n`, 'cat-file', '--batch-check')).trim().split(' ')
+      // A folder or a submodule's commit: git show says what it is, as before.
+      if (type !== 'blob') return ok({ text: await git(root, 'show', '--end-of-options', `${ref}:${file}`) })
+      if (Number(size) > MAX_FILE_BYTES) return unreadable(file, TOO_BIG_FOR_DIFF, 'too-big')
+      return ok({ text: await gitUpTo(root, MAX_FILE_BYTES, 'cat-file', 'blob', id) })
     },
 
     /**
-     * The file in the work tree as a diff shows it, or '' when it is not
-     * there: a link as git keeps it — where it points — never read
-     * through, as it may lead outside the repo. The folder it is in is in
-     * the repo (parsePath 'read' made sure).
+     * The file in the work tree as a diff shows it, as a Loaded: a link as
+     * git keeps it — where it points — never read through, as it may lead
+     * outside the repo; a file read as every file of the repo is
+     * (readRepoFile: up to MAX_FILE_BYTES, too-big past it). Absent when
+     * nothing is there, or a folder is (git sees no file there either); a
+     * file that cannot be read is unreadable, never taken as gone. The
+     * folder it is in is in the repo (parsePath 'read' made sure).
      */
     async working(file) {
       const abs = path.join(root, file)
-      try {
-        return (await fs.lstat(abs)).isSymbolicLink() ? await fs.readlink(abs) : await fs.readFile(abs, 'utf8')
-      } catch {
-        return ''
+      const st = await fs.lstat(abs).catch(err => err)
+      if (st instanceof Error) {
+        return st.code === 'ENOENT' || st.code === 'ENOTDIR' ? absent(file) : unreadable(file, whyNotRead(st))
       }
+      if (st.isSymbolicLink()) return ok({ text: await fs.readlink(abs) })
+      const read = await readRepoFile(root, file)
+      if (read.state === 'unreadable' && (read.kind === 'folder' || read.kind === 'not-a-folder')) return absent(file)
+      return read
     },
 
     /**

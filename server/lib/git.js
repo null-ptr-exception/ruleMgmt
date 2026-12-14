@@ -5,6 +5,7 @@ import fs from 'fs/promises'
 import os from 'os'
 import path from 'path'
 import { track } from './running.js'
+import { shortSize } from '../repo/limits.js'
 
 /** How much of git's output is read (execFile's own default), and how much of it a failure says. */
 export const GIT_OUTPUT_MOST = 1024 * 1024
@@ -17,9 +18,16 @@ export const GIT_ERROR_MOST = 2000
  * hook's output). Output over GIT_OUTPUT_MOST is said as that, not shown.
  *   gitFailure(err, '', 'fatal: bad revision', ['log']) → Error('fatal: bad revision')
  */
-export function gitFailure(err, stdout, stderr, args) {
+export function gitFailure(err, stdout, stderr, args, most = GIT_OUTPUT_MOST) {
+  const failure = said(err, stdout, stderr, args, most)
+  // How git ended, for a caller that tells one exit from another (rev-parse -q).
+  if (Number.isInteger(err?.code)) failure.exitCode = err.code
+  return failure
+}
+
+function said(err, stdout, stderr, args, most) {
   if (err?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
-    return new Error(`git ${args[0] ?? ''} gave more output than AlertForge reads (${GIT_OUTPUT_MOST / 1024 / 1024} MiB)`)
+    return new Error(`git ${args[0] ?? ''} gave more output than AlertForge reads (${shortSize(most)})`)
   }
   const text = String(stderr ?? '').trim() || String(stdout ?? '').trim() || String(err?.message ?? err)
   if (text.length <= GIT_ERROR_MOST) return new Error(text)
@@ -29,9 +37,18 @@ export function gitFailure(err, stdout, stderr, args) {
 }
 
 export default function git(cwd, ...args) {
+  return gitUpTo(cwd, GIT_OUTPUT_MOST, ...args)
+}
+
+/**
+ * git whose output may be up to `most` bytes, not GIT_OUTPUT_MOST: for a
+ * file's content at a commit, whose size was asked first (repo/git.js).
+ * More than that fails, as git() does past its limit.
+ */
+export function gitUpTo(cwd, most, ...args) {
   return new Promise((resolve, reject) => {
-    track(execFile('git', args, { cwd, timeout: 60000, maxBuffer: GIT_OUTPUT_MOST }, (err, stdout, stderr) => {
-      if (err) reject(gitFailure(err, stdout, stderr, args))
+    track(execFile('git', args, { cwd, timeout: 60000, maxBuffer: most }, (err, stdout, stderr) => {
+      if (err) reject(gitFailure(err, stdout, stderr, args, most))
       else resolve(stdout)
     }))
   })

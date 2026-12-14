@@ -24,9 +24,9 @@
  */
 import fs from 'fs/promises'
 import path from 'path'
-import git, { gitWithInput, gitFields, cutText, gitUpTo } from '../lib/git.js'
+import git, { gitWithInput, gitFields, cutText, gitBytesUpTo } from '../lib/git.js'
 import { absent, ok, unreadable } from './loaded.js'
-import { readRepoFile, whyNotRead, MAX_FILE_BYTES } from './readRepoFile.js'
+import { readRepoFile, whyNotRead, MAX_FILE_BYTES, asFile } from './readRepoFile.js'
 import { CHART_FILE_MOST } from './limits.js'
 
 /** Why a side of a diff is not read: as readRepoFile says it of a file in the work tree. */
@@ -59,8 +59,10 @@ export function repoGit(root) {
      * The file at a commit `commitOf` took (or one before it, `ref~1`), as
      * a Loaded (see the top): absent only when the path is not in that
      * commit, or the commit is not there (the first one has no `~1`);
-     * too-big past MAX_FILE_BYTES, asked before anything is read; else its
-     * text (a link: where it points, as git keeps it). Any other failure of
+     * too-big past MAX_FILE_BYTES (bytes), asked before anything is read;
+     * else its text, decoded from its bytes as a work tree file is (so the
+     * two sides of an unchanged file are the same text, whatever its bytes;
+     * a link: where it points, as git keeps it). Any other failure of
      * git is thrown, never taken as a file that is not there.
      */
     async show(ref, file) {
@@ -72,7 +74,8 @@ export function repoGit(root) {
       // A folder or a submodule's commit: git show says what it is, as before.
       if (type !== 'blob') return ok({ text: await git(root, 'show', '--end-of-options', `${ref}:${file}`) })
       if (Number(size) > MAX_FILE_BYTES) return unreadable(file, TOO_BIG_FOR_DIFF, 'too-big')
-      return ok({ text: await gitUpTo(root, MAX_FILE_BYTES, 'cat-file', 'blob', id) })
+      // Read as bytes, the size's own unit, and decoded as a work tree file is.
+      return ok(asFile(await gitBytesUpTo(root, MAX_FILE_BYTES, 'cat-file', 'blob', id)))
     },
 
     /**

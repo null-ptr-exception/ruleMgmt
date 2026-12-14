@@ -40,7 +40,8 @@ export function repoRel(rel) {
   return norm
 }
 
-const asFile = data => {
+/** A file's bytes (a Buffer, or text) as a Loaded's value: its bytes, and their UTF-8 text (a byte order mark kept, a byte that is not UTF-8 a U+FFFD). */
+export const asFile = data => {
   const bytes = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8')
   return { bytes, text: bytes.toString('utf8') }
 }

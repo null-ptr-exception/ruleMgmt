@@ -14,3 +14,22 @@ vulnerabilities:
   # Go. Remove once a vmalert release is built with 1.27.4 or later (#192).
   - id: CVE-2026-97054
     paths: [usr/local/bin/vmalert]
+
+  # Also in vmalert, in Go's standard library and golang.org/x/net: fixed in Go
+  # 1.27.5 and x/net 0.64.0. No release has them yet: v1.158.0, the latest, is
+  # built with Go 1.27.4 and x/net 0.62.0. The server only runs
+  # `vmalert -dryRun` on rules files, which opens no connection. promtool and
+  # promtool3 are built here with both fixes. Remove once a vmalert release
+  # has them (#192).
+  - id: CVE-2026-97044
+    paths: [usr/local/bin/vmalert]
+  - id: CVE-2026-97047
+    paths: [usr/local/bin/vmalert]
+  - id: CVE-2026-97048
+    paths: [usr/local/bin/vmalert]
+  - id: CVE-2026-97049
+    paths: [usr/local/bin/vmalert]
+  - id: CVE-2026-97050
+    paths: [usr/local/bin/vmalert]
+  - id: CVE-2026-97053
+    paths: [usr/local/bin/vmalert]

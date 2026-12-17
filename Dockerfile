@@ -1,7 +1,7 @@
 ARG PROMETHEUS_VERSION=v2.54.1
 # promtool is built from PROMETHEUS_VERSION's source with a newer Go and
 # modules: the prom/prometheus 2.x images carry critical CVEs (#105).
-ARG GO_VERSION=1.26.11
+ARG GO_VERSION=1.26.12
 # promtool3 checks prometheus3 groups — group labels, UTF-8 names and
 # `offset 0s`, which 2.x refuses. Built the same way, from source.
 ARG PROMETHEUS3_VERSION=v3.13.5
@@ -39,9 +39,9 @@ RUN go get \
       github.com/golang-jwt/jwt/v5@v5.2.2 \
       github.com/klauspost/compress@v1.20.5 \
       go.opentelemetry.io/otel@v1.44.0 \
-      golang.org/x/crypto@v0.58.0 \
-      golang.org/x/net@v0.62.0 \
-      golang.org/x/text@v0.43.0 \
+      golang.org/x/crypto@v0.60.0 \
+      golang.org/x/net@v0.64.0 \
+      golang.org/x/text@v0.44.0 \
       google.golang.org/grpc@v1.83.2 \
  && go mod tidy
 RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w \
@@ -63,9 +63,9 @@ WORKDIR /src
 RUN go get \
       github.com/go-openapi/swag/yamlutils@v0.27.3 \
       github.com/klauspost/compress@v1.20.5 \
-      golang.org/x/crypto@v0.58.0 \
-      golang.org/x/net@v0.62.0 \
-      golang.org/x/text@v0.43.0 \
+      golang.org/x/crypto@v0.60.0 \
+      golang.org/x/net@v0.64.0 \
+      golang.org/x/text@v0.44.0 \
       google.golang.org/grpc@v1.83.2 \
  && go mod tidy
 RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w \

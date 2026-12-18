@@ -81,7 +81,11 @@ FROM victoriametrics/vmalert:${VMALERT_VERSION} AS vmalert
 FROM node:22-alpine AS runtime
 ARG HELM_VERSION
 
-RUN apk add --no-cache git "helm~${HELM_VERSION}" tini \
+# The base image's own packages are upgraded too: a fix Alpine has released
+# is not in node:22-alpine until that image is built again (busybox,
+# CVE-2026-124747).
+RUN apk upgrade --no-cache \
+ && apk add --no-cache git "helm~${HELM_VERSION}" tini \
  && test "$(helm version --template '{{.Version}}')" = "v${HELM_VERSION}"
 
 WORKDIR /app

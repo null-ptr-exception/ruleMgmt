@@ -84,8 +84,8 @@ ARG HELM_VERSION
 # The base image's own packages are upgraded too: a fix Alpine has released
 # is not in node:22-alpine until that image is built again (busybox,
 # CVE-2026-124747).
-RUN apk upgrade --no-cache \
- && apk add --no-cache git "helm~${HELM_VERSION}" tini \
+RUN apk upgrade --no-cache
+RUN apk add --no-cache git "helm~${HELM_VERSION}" tini \
  && test "$(helm version --template '{{.Version}}')" = "v${HELM_VERSION}"
 
 WORKDIR /app
